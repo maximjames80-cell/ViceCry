@@ -6896,12 +6896,12 @@ float4 lit() : SV_Target { return 1.0; }
     fn room_line_follows_the_budget() {
         const MIB: u64 = 1 << 20;
         // 10,600 MB: 768 MiB free (92.8 %), not 1,060 MB.
-        assert_eq!(line_for(10_600 * MIB), 9_832 * MIB);
+        assert_eq!(line_for_with(false, 10_600 * MIB), 9_832 * MIB);
         // 24 GB: 5 % free.
-        assert_eq!(line_for(24_000 * MIB), 22_800 * MIB);
+        assert_eq!(line_for_with(false, 24_000 * MIB), 22_800 * MIB);
         // 6 GB: 90 % (768 MiB would be more than a tenth).
-        assert_eq!(line_for(6_000 * MIB), 6_000 * MIB / 100 * 90);
-        assert_eq!(line_for(0), 0);
+        assert_eq!(line_for_with(false, 6_000 * MIB), 6_000 * MIB / 100 * 90);
+        assert_eq!(line_for_with(false, 0), 0);
     }
 
     /// A copy of title memory fits while the use with it stays at the texture queue's line.
@@ -6910,7 +6910,7 @@ float4 lit() : SV_Target { return 1.0; }
         const MIB: u64 = 1 << 20;
         // 8 GB card (6,934 MB budget): the line is 90 %, 6,240 MB, not 97 % (6,726 MB).
         let budget = 6_934 * MIB;
-        let line = line_for(budget);
+        let line = line_for_with(false, budget);
         assert_eq!(line, budget / 100 * 90);
         assert!(under_line(line, 5_000 * MIB, 256 * MIB));
         assert!(under_line(line, line - 64 * MIB, 64 * MIB));
@@ -6918,7 +6918,7 @@ float4 lit() : SV_Target { return 1.0; }
         // Where the old gate (97 %) still said yes.
         assert!(!under_line(line, 6_500 * MIB, 64 * MIB));
         // 16 GB card (14,000 MB budget): the line is 13,232 MB, 348 MB under 97 %; typical sizes decide as before.
-        let line = line_for(14_000 * MIB);
+        let line = line_for_with(false, 14_000 * MIB);
         assert_eq!(line, 13_232 * MIB);
         assert!(under_line(line, 8_000 * MIB, 768 * MIB));
         assert!(under_line(line, 12_000 * MIB, 256 * MIB));
@@ -6928,6 +6928,16 @@ float4 lit() : SV_Target { return 1.0; }
 
     #[test]
     fn unsupported_frame_generation_uses_the_conservative_texture_limit() {
+        if std::env::var("VICTORY_SMALL_CARD").as_deref() != Ok("0") {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "resource::tests::unsupported_frame_generation_uses_the_conservative_texture_limit"])
+                .env("VICTORY_SMALL_CARD", "0")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
         const MIB: u64 = 1 << 20;
         let budget = 5_221 * MIB;
         assert_eq!(room_line_for(budget, Some(86), true, false), budget / 100 * 80);
