@@ -3135,7 +3135,7 @@ pub(crate) static SPARE_TRIMMED: std::sync::atomic::AtomicU64 = std::sync::atomi
 static UPLOAD_SPARE: [Mutex<Spare<Chunk>>; 2] = [const { Mutex::new(Spare::new()) }; 2];
 
 /// The most bytes [`UPLOAD_SPARE`] keeps of each kind
-/// (`VICTORY_UPLOAD_POOL_MB`, 1024, 128 on a small host; 0: no pool, a
+/// (`VICTORY_UPLOAD_POOL_MB`, 1024, 128 on a small host or card; 0: no pool, a
 /// buffer per copy as before). Every copy a list recorded made a buffer of
 /// its own and waited for it to be resident: 19,324 shared buffers and 9.3 s
 /// of waits in a 5-minute session (RTX 4090). Two kinds of it sit in L0:
@@ -3147,7 +3147,7 @@ fn upload_pool_most() -> u64 {
         crate::residency::scaled_default(
             std::env::var("VICTORY_UPLOAD_POOL_MB").ok().and_then(|v| v.trim().parse().ok()),
             128,
-            1024,
+            if crate::smallcard::small_card() { 128 } else { 1024 },
         )
     }) << 20
 }
@@ -17480,4 +17480,3 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(spare_trim_to(true, true), SPARE_MOST);
     }
 }
-

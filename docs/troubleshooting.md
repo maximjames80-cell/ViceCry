@@ -224,9 +224,8 @@ After that, what is left is the card's own draw rate (above).
 
 Windows reads the title's files from the disk the first time it needs them.
 `vicecry.exe warm-files` reads every file of the title once, and of the cache,
-so Windows' file cache holds them and the game streams from RAM instead: the
-first start of a new build does this by itself before the game runs
-(`vicecry preload`, the files before the shaders). Stopped, it goes on where
+to warm Windows' file cache while memory is available. To include this pass
+before the shaders in `vicecry preload`, set `VICTORY_PRELOAD_FILES=1`. Stopped, it goes on where
 it was; a later warm reads again only what changed (`--all` reads everything
 again). Nothing of the title is copied or stored: the cache keeps only each
 file's path, size and modification time.

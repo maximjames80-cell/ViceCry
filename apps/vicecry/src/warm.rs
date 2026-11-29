@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -135,6 +135,11 @@ fn warm_batch_size(used: bool) -> usize {
     if used { AT_ONCE_USED } else { AT_ONCE }
 }
 
+fn worker_count(jobs: Option<usize>, cores: usize, small: bool) -> usize {
+    let default = (cores * 2 / 3).max(1);
+    jobs.unwrap_or(if small { default.min(2) } else { default }).max(1)
+}
+
 pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>, worker: bool) -> Result<()> {
     let dir = folder()?;
     if worker {
@@ -197,7 +202,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
     all.truncate(limit.unwrap_or(usize::MAX));
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
+    let jobs = worker_count(jobs, cores, victory_hle::smallcard::small_card());
     println!(
         "{} pipelines known, {} made before ({fingerprint}, on {card}), {} bad; {} to make, {jobs} worker processes",
         keys.len(),
@@ -357,8 +362,29 @@ impl Shared<'_> {
         self.pass.store(pass, Ordering::Relaxed);
         let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
+            let (working, idle) = mpsc::channel::<()>();
+            s.spawn(move || {
+                loop {
+                    let interval = PROGRESS_EVERY.saturating_sub(lock(&self.progress).2.elapsed());
+                    if idle.recv_timeout(interval) != Err(mpsc::RecvTimeoutError::Timeout) {
+                        break;
+                    }
+                    let mut progress = lock(&self.progress);
+                    if progress.2.elapsed() >= PROGRESS_EVERY {
+                        println!(
+                            "made {} of {} pipelines, {:.0} s, workers still running",
+                            progress.0, self.total, self.began.elapsed().as_secs_f64()
+                        );
+                        progress.2 = Instant::now();
+                    }
+                }
+            });
             for _ in 0..threads {
-                s.spawn(|| {
+                let working = working.clone();
+                let next = &next;
+                let chunks = &chunks;
+                s.spawn(move || {
+                    let _working = working;
                     let mut respawns = RESPAWNS;
                     // The worker of this thread: started with the first batch
                     // that needs it, kept for the batches after, replaced
@@ -424,6 +450,7 @@ impl Shared<'_> {
                     }
                 });
             }
+            drop(working);
         });
         self.threads.store(1, Ordering::Relaxed);
     }
@@ -711,7 +738,7 @@ fn fill_library(dir: &Path, keys: &[String], fingerprint: &str, made: &[usize], 
     let threads = std::env::var("VICTORY_WARM_LIBRARY_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(THREADS)
+        .unwrap_or(if victory_hle::smallcard::small_card() { 2 } else { THREADS })
         .clamp(1, 16);
     let (count, stored) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let pending = Mutex::new(Vec::<usize>::new());
@@ -761,8 +788,8 @@ fn fill_library(dir: &Path, keys: &[String], fingerprint: &str, made: &[usize], 
 }
 
 fn library_workers(jobs: Option<usize>, pipelines: usize) -> usize {
-    let requested = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()) * 2 / 3);
-    requested.max(1).min(pipelines)
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    worker_count(jobs, cores, victory_hle::smallcard::small_card()).min(pipelines)
 }
 
 /// `vicecry preload`'s last step: the pipelines a run makes while it loads
@@ -852,6 +879,14 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_card_defaults_to_two_workers_but_keeps_the_override() {
+        assert_eq!(worker_count(None, 16, true), 2);
+        assert_eq!(worker_count(None, 1, true), 1);
+        assert_eq!(worker_count(Some(8), 16, true), 8);
+        assert_eq!(worker_count(None, 16, false), 10);
+    }
 
     /// A pipeline that ended a process stays out under the fingerprint it did
     /// so under, and is tried again under another; lines without one stay out

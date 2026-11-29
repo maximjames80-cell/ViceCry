@@ -420,11 +420,11 @@ enum Command {
         jobs: Option<NonZeroUsize>,
     },
     /// Read every file of the title (default: the configured game folder)
-    /// and of the cache once, so Windows' file cache holds them and a run
-    /// streams textures, models and audio from memory, not from a cold disk.
+    /// and of the cache once, to warm Windows' file cache. Files only stay
+    /// cached while Windows has memory available for them.
     /// Nothing is copied: the cache keeps only paths, sizes and modification
     /// times, and a later warm reads again only what changed. Stopped, it
-    /// goes on where it was. `preload` does this before its shaders.
+    /// goes on where it was. Set `VICTORY_PRELOAD_FILES=1` to include this in preload.
     WarmFiles {
         /// The title's folder(s).
         paths: Vec<PathBuf>,
@@ -440,7 +440,8 @@ enum Command {
     /// driver or the card changes; `VICTORY_WARM_BAD=0` tries those again too.
     #[cfg(windows)]
     Warm {
-        /// Processes at once (default: two thirds of the logical cores).
+        /// Processes at once (default: two thirds of the logical cores,
+        /// capped at two on the small-card profile).
         #[arg(long)]
         jobs: Option<usize>,
         /// At most this many pipelines.
@@ -459,8 +460,7 @@ enum Command {
         #[arg(long, hide = true)]
         worker: bool,
     },
-    /// Preload: the title's files read once (so a run streams them from
-    /// memory, not from the disk), then `shaders` and then `warm` over the
+    /// Preload: `shaders` and then `warm` over the
     /// title's folder, and the pipelines a run makes while it loads stored
     /// in the pipeline library the runs start with; what they say is shown
     /// as they go (the F1 menu's "PRELOAD SHADERS" has the launcher do this
@@ -473,7 +473,8 @@ enum Command {
         paths: Vec<PathBuf>,
         /// Threads and processes for each of its steps, to leave the rest of
         /// the PC free (default: `VICTORY_PRELOAD_JOBS`, else each step's
-        /// own: every core to translate, two thirds of them to make).
+        /// own: every core to translate, two thirds of them to make, capped
+        /// at two pipeline workers on the small-card profile).
         #[arg(long)]
         jobs: Option<usize>,
         /// Only the pipelines earlier runs drew with. This is also the
@@ -724,10 +725,12 @@ fn main() -> Result<()> {
                 println!("Preloading on {n} threads at a time (VICTORY_PRELOAD_JOBS / --jobs).");
             }
             play::explain_preload();
-            // The files first: reading them is what the rest of the machine
-            // is idle for, and the shaders are read from the cache after.
             let paths = default_paths(paths)?;
-            files::warm(paths.clone(), false)?;
+            if std::env::var_os("VICTORY_PRELOAD_FILES").is_some_and(|v| v == "1") {
+                files::warm(paths.clone(), false)?;
+            } else {
+                println!("Skipping the full file-cache pass; use warm-files or VICTORY_PRELOAD_FILES=1 to opt in.");
+            }
             let recorded = warm::used_pipelines_recorded()?;
             let used = preload_used(used, all, recorded);
             if !used || !warm::precompile_known_shaders(jobs)? {
