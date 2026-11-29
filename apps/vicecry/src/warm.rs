@@ -214,9 +214,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     };
     let (cached, all): (Vec<_>, Vec<_>) = all.into_iter().partition(|&n| driver_done.contains(keys[n].as_str()));
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let jobs = worker_count(jobs, cores, victory_hle::smallcard::small_card());
+    let workers = worker_count(jobs, cores, victory_hle::smallcard::small_card());
     println!(
-        "{} pipelines known, {} made before ({done_fingerprint}, on {card}), {} bad; {} to make, {jobs} worker processes",
+        "{} pipelines known, {} made before ({done_fingerprint}, on {card}), {} bad; {} to make, {workers} worker processes",
         keys.len(),
         done.len(),
         bad.len(),
@@ -246,7 +246,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         println!("0 made in {:.0} s", began.elapsed().as_secs_f64());
         let made = shared_state.made.into_inner().unwrap_or_else(|e| e.into_inner());
         if !made.is_empty() {
-            fill_library(&dir, &keys, fingerprint, &made, &shared_state.done_out)?;
+            fill_library(&dir, &keys, fingerprint, &made, &shared_state.done_out, jobs)?;
         }
         return Ok(());
     }
@@ -256,7 +256,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         PROGRESS_EVERY.as_secs(),
         LONGEST.as_secs()
     );
-    shared_state.run_pass(&all, jobs, 0);
+    shared_state.run_pass(&all, workers, 0);
     // The pipelines a worker left behind (it hung or died mid-batch): tried
     // again with fresh workers, less the one each was at (quarantined above).
     for pass in 1..PASSES {
@@ -270,7 +270,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
             rest.len(),
             rest.len().div_ceil(batch),
         );
-        shared_state.run_pass(&rest, jobs, pass);
+        shared_state.run_pass(&rest, workers, pass);
     }
     let left = lock(&shared_state.leftover).len();
     if left > 0 {
@@ -294,7 +294,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         let mut made = shared_state.made.into_inner().unwrap_or_else(|e| e.into_inner());
         made.sort_unstable();
         if !made.is_empty() {
-            fill_library(&dir, &keys, fingerprint, &made, &shared_state.done_out)?;
+            fill_library(&dir, &keys, fingerprint, &made, &shared_state.done_out, jobs)?;
         }
     }
     Ok(())
@@ -766,21 +766,23 @@ fn mark_fingerprint(base: &str, program: &str, card: &str, shared: bool) -> Stri
     h.finalize().to_hex()[..16].to_owned()
 }
 
+fn fill_library_threads(jobs: Option<usize>, library_threads: Option<usize>, small: bool, pipelines: usize) -> usize {
+    jobs.map(|n| n.max(1))
+        .or_else(|| library_threads.map(|n| n.clamp(1, 16)))
+        .unwrap_or(if small { 2 } else { 8 })
+        .min(pipelines)
+}
+
 /// Loads or makes the host pipelines of `made` in this process and saves the game's
 /// host pipeline library. Each is marked done after a save that has it.
-fn fill_library(dir: &Path, keys: &[String], fingerprint: &str, made: &[usize], done_out: &Mutex<std::fs::File>) -> Result<()> {
-    /// Threads making at once (`VICTORY_WARM_LIBRARY_THREADS`, 1 to 16).
-    const THREADS: usize = 8;
+fn fill_library(dir: &Path, keys: &[String], fingerprint: &str, made: &[usize], done_out: &Mutex<std::fs::File>, jobs: Option<usize>) -> Result<()> {
     /// Saved (and marked) again after this many pipelines (each save is the whole file).
     const SAVE_EVERY: usize = 1000;
     let began = Instant::now();
     let cfg = victory_core::Config::load()?;
     known::use_library(cfg.cache_subdir("shaders")?);
-    let threads = std::env::var("VICTORY_WARM_LIBRARY_THREADS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(if victory_hle::smallcard::small_card() { 2 } else { THREADS })
-        .clamp(1, 16);
+    let library_threads = std::env::var("VICTORY_WARM_LIBRARY_THREADS").ok().and_then(|v| v.trim().parse().ok());
+    let threads = fill_library_threads(jobs, library_threads, victory_hle::smallcard::small_card(), made.len());
     let (count, stored) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let pending = Mutex::new(Vec::<usize>::new());
     let flush = || {
@@ -970,6 +972,16 @@ mod tests {
         assert_eq!(library_workers(Some(64), 3), 3);
         assert_eq!(library_workers(Some(2), 9), 2);
         assert_eq!(library_workers(Some(0), 1), 1);
+    }
+
+    #[test]
+    fn shared_library_fill_honors_jobs_before_the_library_specific_default() {
+        assert_eq!(fill_library_threads(Some(6), None, true, 30), 6);
+        assert_eq!(fill_library_threads(Some(6), Some(12), true, 30), 6);
+        assert_eq!(fill_library_threads(Some(0), None, true, 30), 1);
+        assert_eq!(fill_library_threads(None, Some(32), true, 30), 16);
+        assert_eq!(fill_library_threads(None, None, true, 30), 2);
+        assert_eq!(fill_library_threads(None, None, false, 3), 3);
     }
 
     #[test]
