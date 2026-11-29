@@ -1,9 +1,7 @@
 //! `vicecry warm-files`: every file of the title is read once, and every file
-//! of the derived cache, so that Windows' file cache holds them and a run
-//! streams its textures, models and audio from memory instead of from a cold
-//! disk. `preload` does this before its shaders; alone it is the part of a
-//! preload that only the files, for a machine that plays while the shaders
-//! are made.
+//! of the derived cache, so that Windows may serve those bytes from its file
+//! cache. It cannot hold an install larger than available RAM; residency is
+//! not tracked here. `preload` only does this with `VICTORY_PRELOAD_FILES=1`.
 //!
 //! Nothing is copied and nothing of the title is stored (docs/asset-policy.md):
 //! the reading warms Windows' own file cache, and the only thing written is
@@ -52,8 +50,8 @@ pub fn warm(paths: Vec<PathBuf>, all: bool) -> Result<()> {
     roots.retain(|root| !victory_core::policy::is_within(root, &cfg.cache_dir).unwrap_or(false));
     let warmed = warm_roots(&roots, &cfg.cache_dir, &index, all)?;
     println!(
-        "Files warmed: {} read again ({} GB), {} already warm, {} could not be read. \
-         Windows' file cache holds them now; the index is {}.",
+        "Files warmed: {} read ({} GB), {} unchanged and skipped, {} could not be read. \
+         File-cache residency is not guaranteed; the index is {}.",
         warmed.files,
         warmed.bytes as f64 / 1e9,
         warmed.left_out,

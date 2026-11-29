@@ -87,7 +87,7 @@ A freeze that lasts seconds and lets go again is the PC running out of memory to
 - **The memory warning now covers the managed page file**: where Windows manages the page file's size (its maximum is then unknown) a PC under 40 GB of RAM is told to set an explicit page-file size — a page file that cannot grow fast or large enough is exactly the freeze above.
 - **The preload finishes before the game plays** (see the black-screen section above): freezes in the first minutes of a fresh install are pipelines being made while you play; the preload takes them away, and resumes after any stop until it has finished once.
 
-And the honest part: after all of this, a 4 GB card still renders the world scene itself slowly — measured about **2.3 frames a second** on a laptop RTX 3050 at the old default scene (5,060 draws, 272 ms of GPU work a frame). The 640x360 default scene is the strongest lever left; the preload removes the black wait and the disk stalls; neither raises what the card itself can draw. **F3** shows where a frame's time goes.
+And the honest part: after all of this, a 4 GB card still renders the world scene itself slowly — measured about **2.3 frames a second** on a laptop RTX 3050 at the old default scene (5,060 draws, 272 ms of GPU work a frame). The 640x360 default scene is the strongest lever left; the preload reduces pipeline compilation stalls, but does not make an already-compiled frame faster or guarantee 10 fps. **F3** shows where a frame's time goes.
 
 ---
 
@@ -104,24 +104,25 @@ And the honest part: after all of this, a 4 GB card still renders the world scen
 1. Download `vicecry.exe` from the releases.
 2. Place `vicecry.exe` beside `game_scarlett_master.exe` in your game dump folder.
 3. Double-click `vicecry.exe` (if Windows SmartScreen warns on an unsigned binary: **More info → Run anyway**).
-4. On the first start of a new build the **preload** runs before gameplay: every file of the title is read once (Windows' file cache holds them), every shader is translated and every pipeline built (cached under `%LOCALAPPDATA%\victory`). It runs on every start **until it has finished once**; stopped (close the window), the next start goes on from where it was, and the game starts on its cache only once the preload has finished.
+4. On the first start with a new shader translator, card or driver, **preload** translates shaders and builds pipelines before gameplay (cached under `%LOCALAPPDATA%\victory`). If interrupted, the next start reuses the completed work.
 
 ### The exe alone on a 4 GB card
 Nothing else to run: on a card of 4 GB or less (or with `VICTORY_SMALL_CARD=1`) `vicecry.exe` starts with the low-VRAM defaults itself — the Series S profile, DLSS ULTRA PERFORMANCE (the 640x360 scene), frame generation off, a 60 fps cap — while every F1 choice, command-line option and `--set` still decides over them. `VICTORY_GAME_DIR` is not needed; the title is found beside the program.
 
 ### One preload, then straight into the game
-The first start of a new build preloads everything the game reads **before it starts**:
+The first start prepares the persistent graphics caches **before the game starts**:
 
-- **every file of the title** — textures, models, audio; Windows' file cache then serves them from RAM instead of the disk, so the areas the game streams first no longer come off a cold disk;
 - **every shader**, translated ahead of time; and
-- **every pipeline** the game made in earlier runs, built ahead of time and stored where the start loads them from.
+- **pipelines used by earlier runs**, built ahead of time and stored where the title can load them. `preload --all` builds every known pipeline; `--used` restricts the pass to earlier-run pipelines even when no list exists yet.
 
-What it does is shown as it goes. Expect minutes — the disk for the files, the CPU above all for the shaders. Stopped (close the window), the next start goes on from where it was, and the game starts on a cache only once the preload has finished; a build update or a new graphics driver needs a new preload.
+Progress updates every five seconds while pipeline workers are running, even if none has finished a pipeline yet. The small-card profile defaults to at most two pipeline workers; `--jobs` or `VICTORY_PRELOAD_JOBS` overrides this. If you stop preload, the next start reuses its completed work. A new shader translator or graphics driver can require a new pass.
+
+The full file-cache read is optional (`VICTORY_PRELOAD_FILES=1` or `warm-files`). An install larger than available RAM cannot stay in the Windows file cache. Re-reading the whole install before shader compilation can take minutes without keeping the files the game will stream first in RAM.
 
 To run it by hand, or again:
 
 ```powershell
-.\vicecry.exe preload              # files, shaders, pipelines
+.\vicecry.exe preload              # shaders and pipelines
 .\vicecry.exe warm-files           # only the files
 .\vicecry.exe warm-files --all     # read everything again, also what did not change
 ```

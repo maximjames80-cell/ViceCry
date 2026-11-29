@@ -102,6 +102,12 @@ DLSS defaults to PERFORMANCE. `VICTORY_SMALL_CARD=0` gives the upstream
 defaults back, `=1` forces the profile on a bigger card, and every explicit
 switch decides over both, as before.
 
+The small-card profile also caps idle device-local UAV scratch at 64 MiB
+(`VICTORY_UAV_POOL_MB` overrides it) and each idle upload pool at 128 MiB
+(`VICTORY_UPLOAD_POOL_MB`). In-flight resources are unaffected. Shared
+GPU memory is system RAM, reached over the bus on a discrete GPU. Windows'
+page file supplies commit, not additional renderable VRAM; putting live
+rendering resources on an SSD would add latency, not make them faster.
 
 Measured on a laptop RTX 3050 (4 GB of local memory), 24 GB of RAM, Windows 11,
 NVIDIA driver 621.24, the panel on the discrete GPU, with the released build:

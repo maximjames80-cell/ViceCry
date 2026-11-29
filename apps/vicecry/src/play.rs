@@ -153,6 +153,8 @@ const KEPT: &[&str] = &[
     // made with no command line at all.
     "VICTORY_SMALL_CARD",
     "VICTORY_VRAM_BUDGET_MB",
+    "VICTORY_PRELOAD_FILES",
+    "VICTORY_PRELOAD_JOBS",
     "VICTORY_CONFIG",
     "VICTORY_GAME_DIR",
     "VICTORY_CACHE_DIR",
@@ -252,13 +254,9 @@ pub(crate) struct Play {
 /// What a preload is, said before it begins.
 pub(crate) fn explain_preload() {
     println!();
-    println!("Preloading: every file of the title is read once (Windows' file cache then holds");
-    println!("the textures and models, and the run streams them from memory, not from the disk),");
-    println!("every shader is translated, then the pipelines the game made in earlier runs are");
-    println!("built, and those it needs while loading are stored where it loads them from at the");
-    println!("start, so it does not stop to make them while you play.");
-    println!("This takes a while, and possibly a long time, depending on your hardware (the disk");
-    println!("for the files, the CPU above all for the shaders).");
+    println!("Preloading: shaders are translated and cached, then the pipelines the game made");
+    println!("in earlier runs are built and cached so the game can reuse them at startup.");
+    println!("This can take a while, depending on your CPU and graphics driver.");
     println!("What is done is kept: stopped (close this window), the next preload goes on from there.");
     println!("A later update of this build, or a new graphics driver, may need a new preload.");
     println!();
@@ -336,7 +334,7 @@ pub(crate) fn preload(exe: &Path, mark: Option<&Path>) {
             {
                 println!("The preload's mark could not be written ({e}): the next start preloads again (quickly, over what is kept).");
             }
-            println!("Files, shaders and pipelines preloaded in {minutes:.1} min. Starting the game.");
+            println!("Shader and pipeline preload finished in {minutes:.1} min. Starting the game.");
         }
         Ok(s) => println!(
             "The preload stopped ({s}) after {minutes:.1} min; what it did is kept, and the next start goes on\
@@ -1480,8 +1478,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
             if let Some(dir) = warm_mark.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            println!("First start with this shader translator: preloading the title's files, shaders and");
-            println!("pipelines before the game starts, once (updates that do not change the shader");
+            println!("First start with this shader translator: preloading shaders and pipelines");
+            println!("before the game starts, once (updates that do not change the shader");
             println!("translator, the card or the driver skip this step automatically). Stopped, the next");
             println!("start goes on where this one stopped; the game starts when it has finished.");
             preload = true;
@@ -1790,6 +1788,12 @@ mod tests {
         }
         assert!(stale_switch("VICTORY_PRELOAD"));
         assert!(stale_switch("VICTORY_LOG_FILE"));
+    }
+
+    #[test]
+    fn play_preserves_explicit_preload_tuning() {
+        assert!(!stale_switch("VICTORY_PRELOAD_FILES"));
+        assert!(!stale_switch("VICTORY_PRELOAD_JOBS"));
     }
 
     #[test]
