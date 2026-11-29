@@ -81,10 +81,31 @@ $preload = $Preload -or $env:VICTORY_PRELOAD -eq '1'
 # Its "CLEAR SHADER CACHE" restarts this with VICTORY_CLEAR_SHADERS=1 (read here too): the shaders and pipelines
 # made so far are deleted before the game starts (`vicecry clear-shaders`).
 $clearShaders = $env:VICTORY_CLEAR_SHADERS -eq '1'
+# -More: a hashtable from a PowerShell window, or NAME=VALUE strings where one cannot be written
+# (Steam's launch options, and anything else that starts this with -File, hand the arguments over
+# as they were typed).
+$moreSettings = [ordered]@{}
+foreach ($item in $More) {
+    if ($item -is [System.Collections.IDictionary]) {
+        foreach ($k in $item.Keys) { $moreSettings["$k"] = "$($item[$k])" }
+        continue
+    }
+    # A command line PowerShell did not split itself (Steam's, and -File's): the pairs may be
+    # comma-separated there. A comma inside a value is left alone — VICTORY_LEAVE_OUT has one —
+    # so only a comma in front of another NAME= separates.
+    foreach ($pair in ("$item" -split ',(?=\s*VICTORY_[A-Z0-9_]+\s*=)')) {
+        if ($pair -match '^\s*(VICTORY_[A-Z0-9_]+)\s*=(.*)$') {
+            $moreSettings[$Matches[1]] = $Matches[2].Trim()
+        } elseif ("$pair") {
+            Write-Host "Ignoring -More `"$pair`": not NAME=VALUE."
+        }
+    }
+}
 # What the F1 menu saved: its own choices (VICTORY_MENU_...) stand in for this script's options, and its
 # switches go over the settings below. An empty value unsets a switch.
-$homeDir = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
-$menuDir = if ($env:VICTORY_HOME) { $homeDir } else { $repo }
+$configuredHome = if ($moreSettings.Contains('VICTORY_HOME')) { $moreSettings['VICTORY_HOME'] } else { $env:VICTORY_HOME }
+$homeDir = if ($configuredHome) { $configuredHome } else { Join-Path $env:LOCALAPPDATA 'victory' }
+$menuDir = if ($configuredHome) { $homeDir } else { $repo }
 $menuFile = Join-Path $menuDir 'victory-settings.txt'
 $menu = [ordered]@{}
 if (-not $NoMenu -and (Test-Path -LiteralPath $menuFile)) {
@@ -191,11 +212,10 @@ if (-not $SeriesS) {
 # else %LOCALAPPDATA%\victory. Looked in after this repository's own folders, as vicecry.exe looks there before
 # its own: without it, a PC set up with vicecry.exe ran this launcher without DLSS and said so only in this
 # window (an RTX 5070 Ti, 2026-11-28: six measured runs with the title's own upscaling instead of DLSS Quality).
-$victoryHome = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
 if ($Dlss -ne 'off') {
     # NVIDIA's files: where VICTORY_STREAMLINE_DIR says, else where Get-NVIDIA-DLSS.cmd puts them, else vicecry.exe's.
     $sl = if ($env:VICTORY_STREAMLINE_DIR) { $env:VICTORY_STREAMLINE_DIR } else {
-        @((Join-Path $repo 'nvidia-sdk\Streamline\bin\x64'), (Join-Path $victoryHome 'nvidia-sdk\Streamline\bin\x64')) |
+        @((Join-Path $repo 'nvidia-sdk\Streamline\bin\x64'), (Join-Path $homeDir 'nvidia-sdk\Streamline\bin\x64')) |
             Where-Object { Test-Path (Join-Path $_ 'sl.interposer.dll') } | Select-Object -First 1
     }
     if (-not $sl) { $sl = Join-Path $repo 'nvidia-sdk\Streamline\bin\x64' }
@@ -254,26 +274,6 @@ foreach ($k in $menu.Keys) {
     if ($k -eq 'VICTORY_TEXTURE_ROOM_PERCENT') { $settings.Remove('VICTORY_FRAMEGEN_ROOM_RESERVE') }
     if ($menu[$k]) { $settings[$k] = $menu[$k] } else { $settings.Remove($k) }
 }
-# -More: a hashtable from a PowerShell window, or NAME=VALUE strings where one cannot be written
-# (Steam's launch options, and anything else that starts this with -File, hand the arguments over
-# as they were typed).
-$moreSettings = [ordered]@{}
-foreach ($item in $More) {
-    if ($item -is [System.Collections.IDictionary]) {
-        foreach ($k in $item.Keys) { $moreSettings["$k"] = "$($item[$k])" }
-        continue
-    }
-    # A command line PowerShell did not split itself (Steam's, and -File's): the pairs may be
-    # comma-separated there. A comma inside a value is left alone — VICTORY_LEAVE_OUT has one —
-    # so only a comma in front of another NAME= separates.
-    foreach ($pair in ("$item" -split ',(?=\s*VICTORY_[A-Z0-9_]+\s*=)')) {
-        if ($pair -match '^\s*(VICTORY_[A-Z0-9_]+)\s*=(.*)$') {
-            $moreSettings[$Matches[1]] = $Matches[2].Trim()
-        } elseif ("$pair") {
-            Write-Host "Ignoring -More `"$pair`": not NAME=VALUE."
-        }
-    }
-}
 foreach ($k in $moreSettings.Keys) {
     if ($k -eq 'VICTORY_TEXTURE_ROOM_PERCENT') { $settings.Remove('VICTORY_FRAMEGEN_ROOM_RESERVE') }
     if ($moreSettings[$k]) { $settings[$k] = $moreSettings[$k] } else { $settings.Remove($k) }
@@ -286,10 +286,9 @@ if ($settings.VICTORY_MOUSE_CAPTURE -eq '1' -and -not $settings.Contains('VICTOR
 # had no mouse and keyboard however the menu was set, and KEY BINDINGS asked to turn them on (#1369).
 # A VICTORY_MNK_BINDINGS given with -More names another file.
 if ($settings.VICTORY_MNK -eq '1' -and -not $settings.VICTORY_MNK_BINDINGS) {
-    $mnkHome = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
-    $bindings = Join-Path $mnkHome 'bindings.ini'
+    $bindings = Join-Path $homeDir 'bindings.ini'
     if (-not (Test-Path -LiteralPath $bindings)) {
-        New-Item -ItemType Directory -Force -Path $mnkHome | Out-Null
+        New-Item -ItemType Directory -Force -Path $homeDir | Out-Null
         Copy-Item -LiteralPath (Join-Path $repo 'bindings.ini') -Destination $bindings -ErrorAction SilentlyContinue
     }
     if (Test-Path -LiteralPath $bindings) {

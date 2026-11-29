@@ -17,12 +17,13 @@ using System;
 public static class FoxhoundProbe {
     public static void Main(string[] args) {
         Console.WriteLine("args: " + string.Join(" ", args));
-        foreach (string name in new[] { "VICTORY_PRELOAD_FILES", "VICTORY_PRELOAD_JOBS", "VICTORY_UAV_POOL_MB" })
+        foreach (string name in new[] { "VICTORY_PRELOAD_FILES", "VICTORY_PRELOAD_JOBS", "VICTORY_UAV_POOL_MB", "VICTORY_HOME", "VICTORY_MENU_FILE" })
             Console.WriteLine(name + "=" + (Environment.GetEnvironmentVariable(name) ?? "<unset>"));
     }
 }
 '@
         $inherited = @{
+            LOCALAPPDATA = (Join-Path $fixture 'local')
             VICTORY_HOME = $homeDir
             VICTORY_PRELOAD_FILES = '1'
             VICTORY_PRELOAD_JOBS = '2'
@@ -43,6 +44,15 @@ public static class FoxhoundProbe {
             ($output -join "`n") | Should Match '(?m)^VICTORY_PRELOAD_JOBS=2$'
             ($output -join "`n") | Should Match '(?m)^VICTORY_UAV_POOL_MB=32$'
             ($output -join "`n") | Should Match '(?m)^args: warm --used --jobs 2$'
+
+            Set-Content (Join-Path $homeDir 'victory-settings.txt') 'VICTORY_UAV_POOL_MB=48' -Encoding ASCII
+            $defaultMenu = Join-Path $fixture 'victory-settings.txt'
+            Set-Content $defaultMenu 'VICTORY_UAV_POOL_MB=32' -Encoding ASCII
+            $output = & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher -Exe $game -Dlss off -WarmUsed -More 'VICTORY_HOME='
+            $LASTEXITCODE | Should Be 0
+            ($output -join "`n") | Should Match '(?m)^VICTORY_HOME=<unset>$'
+            ($output -join "`n") | Should Match ('(?m)^VICTORY_MENU_FILE=' + [regex]::Escape($defaultMenu) + '$')
+            ($output -join "`n") | Should Match '(?m)^VICTORY_UAV_POOL_MB=32$'
         } finally {
             foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
         }
