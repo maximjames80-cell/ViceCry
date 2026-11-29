@@ -807,7 +807,7 @@ pub(crate) fn adopt(p: Pending) -> Arc<Pending> {
 /// from the book and started (once, on a thread of their own).
 fn prefetch() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    if !prefetch_on() {
+    if !prefetch_on() || crate::residency::near_commit_floor() {
         return;
     }
     ONCE.call_once(|| {
@@ -819,11 +819,12 @@ fn prefetch() {
             let described = recipes.len();
             let mut started = 0;
             for (shaders, graphics) in recipes {
-                let p = adopt(Pending::new(shaders, graphics));
-                if p.queue_state.load(Ordering::Relaxed) == NOT_QUEUED && p.made.get().is_none() {
-                    started += 1;
+                if crate::residency::near_commit_floor() {
+                    break;
                 }
-                early_start(&p);
+                let p = adopt(Pending::new(shaders, graphics));
+                let new = p.queue_state.load(Ordering::Relaxed) == NOT_QUEUED && p.made.get().is_none();
+                started += usize::from(early_start(&p) && new);
             }
             tracing::info!(
                 wanted = wanted.len(),
@@ -844,15 +845,20 @@ pub(crate) fn early(p: &Arc<Pending>) {
     early_start(p);
 }
 
-fn early_start(p: &Arc<Pending>) {
+fn early_start(p: &Arc<Pending>) -> bool {
     if p.left_out.is_some() {
-        return;
+        return false;
     }
     let screen = p.screen && screens_first() && screen_early();
     if !p.shaders.is_empty() && (p.scene_input || screen || super::library::wanted_early(&p.key)) {
+        if !p.scene_input && crate::residency::near_commit_floor() {
+            return false;
+        }
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, if p.scene_input { REQUESTED } else { EARLY });
+        return true;
     }
+    false
 }
 
 /// Whether the frame's budget is one for all threads together: a thread
@@ -1329,14 +1335,19 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn pop(&mut self, screens_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
         self.pop_in(screens_only, false, slow_limit)
     }
 
     /// As [`Queue::pop`]; `asked_only`: of what draws are waiting on alone
     /// ([`asked_workers`]), never the early or slow lists.
+    #[cfg(test)]
     fn pop_in(&mut self, screens_only: bool, asked_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
+        self.pop_ready(screens_only, asked_only, slow_limit, true)
+    }
+
+    fn pop_ready(&mut self, screens_only: bool, asked_only: bool, slow_limit: usize, speculative: bool) -> Option<Arc<Pending>> {
         // Requested work can keep stale early entries behind an unclaimed one.
         // Sweep on a worker, only after enough promotions to pay for this scan.
         let early_slots = self.early.len() + self.slow.len();
@@ -1356,9 +1367,14 @@ impl Queue {
             let at = list.iter().position(|p| p.graphics.is_some() && p.queue_state.load(Ordering::Relaxed) == EARLY)?;
             list.remove(at)
         };
-        let mut p = self.screen.pop_front();
+        let mut p = if speculative {
+            self.screen.pop_front()
+        } else {
+            self.screen.iter().position(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED)
+                .and_then(|at| self.screen.remove(at))
+        };
         let mut unasked = false;
-        if p.is_none() && screens_only {
+        if p.is_none() && screens_only && speculative {
             p = unclaimed(&mut self.screen_early);
         }
         if p.is_none() && !screens_only {
@@ -1369,7 +1385,7 @@ impl Queue {
                 p = if most_dropped_first() { most_dropped(&mut self.requested) } else { newest(&mut self.requested) }
                     .map(|p| quickest(&mut self.requested, p));
             }
-            let free = keep_free() == 0 || self.unasked_now + keep_free() < GENERAL_WORKERS.load(Ordering::Relaxed);
+            let free = speculative && (keep_free() == 0 || self.unasked_now + keep_free() < GENERAL_WORKERS.load(Ordering::Relaxed));
             let mut early = p.is_none() && free && !asked_only;
             if early {
                 p = unclaimed(&mut self.screen_early).or_else(|| unclaimed(&mut self.early));
@@ -1599,10 +1615,13 @@ fn next(screens_only: bool, asked_only: bool) -> Arc<Pending> {
     loop {
         let quiet = quiet_slow_limit() > slow_limit();
         let cap = if quiet { queue.slow_cap() } else { slow_limit() };
-        if let Some(p) = queue.pop_in(screens_only, asked_only, cap) {
+        let speculative = !crate::residency::near_commit_floor();
+        if let Some(p) = queue.pop_ready(screens_only, asked_only, cap, speculative) {
             return p;
         }
-        if quiet {
+        if !speculative {
+            queue = AVAILABLE.wait_timeout(queue, Duration::from_millis(250)).unwrap_or_else(|e| e.into_inner()).0;
+        } else if quiet {
             // (Woken again after QUIET: the slow list's limit can have risen.)
             queue = AVAILABLE.wait_timeout(queue, QUIET).unwrap_or_else(|e| e.into_inner()).0;
         } else {
@@ -2158,6 +2177,26 @@ mod tests {
         assert_eq!(queue.push(&promoted, REQUESTED), None);
         assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &earlier));
         assert!(queue.pop(false, 1).is_none());
+    }
+
+    #[test]
+    fn low_commit_holds_speculation_but_lets_requested_work_through() {
+        let early = Arc::new(Pending::new(Vec::new(), None));
+        let slow = Arc::new(Pending::new(Vec::new(), None));
+        let screen = Arc::new(Pending::new(Vec::new(), None));
+        let mut queue = Queue::new();
+        queue.push_as(&early, EARLY, false);
+        queue.push_as(&slow, EARLY, true);
+        screen.queue_state.store(EARLY, Ordering::Relaxed);
+        queue.screen.push_back(screen.clone());
+
+        assert!(queue.pop_ready(false, false, 1, false).is_none());
+        queue.push_as(&early, REQUESTED, false);
+        assert!(Arc::ptr_eq(&queue.pop_ready(false, false, 1, false).unwrap(), &early));
+        screen.queue_state.store(REQUESTED, Ordering::Relaxed);
+        assert!(Arc::ptr_eq(&queue.pop_ready(true, false, 1, false).unwrap(), &screen));
+        assert!(queue.pop_ready(false, false, 1, false).is_none());
+        assert!(Arc::ptr_eq(&queue.pop_ready(false, false, 1, true).unwrap(), &slow));
     }
 
     /// A worker of what draws wait on takes screen and asked ones, and

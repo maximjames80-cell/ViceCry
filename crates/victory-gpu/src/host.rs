@@ -7722,8 +7722,7 @@ impl Host {
             fail(format_args!("no list, fence or event to fetch what shaders wrote to the card's memory (VICTORY_RELAY=1)"));
         };
         if f.buffer.as_ref().is_none_or(|b| b.2 < total) {
-            let size = total.next_multiple_of(16 << 20);
-            f.buffer = self.shared_buffer(size).map(|(buffer, data)| (buffer, data as usize, size));
+            f.buffer = self.fetch_buffer(total);
         }
         let Some((buffer, data, _)) = f.buffer.clone() else {
             if !crate::fetchmem::on() {
@@ -8126,8 +8125,7 @@ impl Host {
         let mut written = vec![0usize; plan.ranges.len()];
         if !pieces.is_empty() {
             if work.fetched.as_ref().is_none_or(|f| f.2 < total) {
-                let size = total.next_multiple_of(16 << 20);
-                work.fetched = self.shared_buffer(size).map(|(buffer, data)| (buffer, data as usize, size));
+                work.fetched = self.fetch_buffer(total);
             }
             let Some((fetched, data, _)) = &work.fetched else {
                 if !crate::fetchmem::on() {
@@ -15641,11 +15639,10 @@ impl Host {
     /// least after a moment (the card retires what it holds meanwhile).
     /// `None` only when not even the least fits: the caller skips the fetch
     /// (`crate::fetchmem::skipped`). The buffer, its mapping and its size.
-    #[allow(dead_code)]
     fn fetch_buffer(&self, total: u64) -> Option<(ID3D12Resource, usize, u64)> {
         crate::fetchmem::buffer(
             total,
-            crate::residency::pressured(),
+            crate::residency::pressured() || crate::residency::near_commit_floor(),
             |size| self.shared_buffer(size),
             || std::thread::sleep(std::time::Duration::from_millis(5)),
         )

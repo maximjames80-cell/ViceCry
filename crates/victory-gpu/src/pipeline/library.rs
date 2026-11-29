@@ -537,17 +537,17 @@ static SAVING: AtomicBool = AtomicBool::new(false);
 
 /// `VICTORY_LIBRARY_LOADS=N`: at most N loads in the driver at once (with
 /// many workers loading from one library, single loads blocked for
-/// seconds). Unset, 0 or not a number: no limit.
+/// seconds). Unset, 0 or not a number: no limit unless commit is tight.
 fn load_turn() -> Option<LoadTurn> {
     static MOST: OnceLock<usize> = OnceLock::new();
     let most = *MOST.get_or_init(|| {
         std::env::var("VICTORY_LIBRARY_LOADS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
     });
-    if most == 0 {
+    if most == 0 && !crate::residency::commit_sensitive_host() {
         return None;
     }
     let mut loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
-    while *loading >= most {
+    while *loading >= if crate::residency::near_commit_floor() { 1 } else if most == 0 { usize::MAX } else { most } {
         loading = LOAD_DONE.wait(loading).unwrap_or_else(|e| e.into_inner());
     }
     *loading += 1;
@@ -833,10 +833,12 @@ pub(super) fn pipeline(
         if made.as_ref().is_err_and(|err| err.code() == windows::Win32::Foundation::E_OUTOFMEMORY) {
             // The caller caches permanent failures for the run. Free spare GPU scratch
             // buffers and give transient startup compile memory pressure time to clear.
-            tracing::warn!(pipeline = name, "retrying host pipeline creation after an out-of-memory result");
             crate::host::trim_spare_chunks();
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            made = create();
+            if !crate::residency::near_commit_floor() {
+                tracing::warn!(pipeline = name, "retrying host pipeline creation after an out-of-memory result");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                made = create();
+            }
             if made.as_ref().is_err_and(|err| err.code() == windows::Win32::Foundation::E_OUTOFMEMORY) {
                 // Defer instead of permanently blacklisting the pipeline for the whole run:
                 // `pipeline::make::Pending` will retry once memory pressure subsides.
@@ -913,7 +915,14 @@ pub(super) fn pipeline(
             });
             return Ok((pso, Source::Library));
         }
-        Err(e) => e,
+        Err(e) => {
+            if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY && crate::residency::near_commit_floor() {
+                crate::host::trim_spare_chunks();
+                crate::memguard::refuse_compile(name, crate::memguard::Verdict::Commit, crate::memguard::figures_now());
+                return Err(e);
+            }
+            e
+        }
     };
     // Compiled outside any lock: compiles take up to seconds.
     let pso = {
@@ -1069,6 +1078,9 @@ fn store_waiting(library: &Library) {
 pub(crate) fn save(now: bool) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY_PRESSURED: std::time::Duration = std::time::Duration::from_secs(600);
+    if !now && crate::residency::near_commit_floor() {
+        return;
+    }
     let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());

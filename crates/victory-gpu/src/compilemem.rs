@@ -241,6 +241,7 @@ pub(crate) fn begin(name: &str) -> Option<Permit> {
     let g = gate();
     let floors = crate::memguard::floors();
     let gated = on();
+    let commit_sensitive = crate::residency::commit_sensitive_host();
     let worker = std::thread::current().name().is_some_and(|n| n.starts_with("victory-pipelines-"));
     let patience = if worker { WAIT_WORKER } else { WAIT_OTHER };
     let began = Instant::now();
@@ -249,7 +250,9 @@ pub(crate) fn begin(name: &str) -> Option<Permit> {
     loop {
         let figures = crate::memguard::figures_now();
         let private = process_memory().private;
-        let (verdict, id) = state.try_start(name, figures, floors, private, gated, crate::residency::upload_refused());
+        let low_commit = commit_sensitive && figures.is_some_and(|f| crate::residency::near_floor(f.free_commit, floors.commit));
+        let throttle = low_commit || crate::residency::upload_refused();
+        let (verdict, id) = state.try_start(name, figures, floors, private, gated, throttle);
         if verdict == Verdict::Allow {
             if waited {
                 state.waited += 1;
