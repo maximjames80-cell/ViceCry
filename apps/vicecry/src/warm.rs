@@ -419,7 +419,7 @@ impl Shared<'_> {
                             },
                         };
                         if worker.is_none() {
-                            match Worker::start() {
+                            match Worker::start(self.shared_marks) {
                                 Ok(started) => worker = Some(started),
                                 Err(e) => {
                                     if respawns == 0 {
@@ -511,15 +511,23 @@ struct Worker {
     cv: Arc<Condvar>,
 }
 
+fn worker_command(exe: PathBuf, shared: bool) -> Command {
+    let mut command = Command::new(exe);
+    command.args(["warm", "--worker"]);
+    if !shared {
+        command.env("VICTORY_LIBRARY_LOADS", "never");
+    }
+    command
+}
+
 impl Worker {
     /// Starts a worker of its own: `warm --worker`, idle in the PC's eyes, its
     /// stdin and stdout ours.
-    fn start() -> Result<Worker, String> {
+    fn start(shared: bool) -> Result<Worker, String> {
         let exe = std::env::current_exe().map_err(|e| format!("could not start worker: {e}"))?;
         use std::os::windows::process::CommandExt;
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
-        let mut process = Command::new(exe)
-            .args(["warm", "--worker"])
+        let mut process = worker_command(exe, shared)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -661,10 +669,9 @@ fn warm_result(code: &str) -> Option<WarmResult> {
 /// When its stdin closes (the warm is over, or it was stopped), it ends.
 fn worker_main(dir: &Path) -> Result<()> {
     let cfg = victory_core::Config::load()?;
-    // Open `host-pipelines.bin` read-only in the worker so pipelines whose
-    // emitted DXIL bytecode is unchanged hit `Load*Pipeline` in ~0.2 ms instead
-    // of recompiling in the driver. The worker exits without saving; the
-    // parent's `fill_library` writes any newly compiled pipelines.
+    // Shared workers load unchanged pipelines from `host-pipelines.bin`.
+    // Driver-only workers must create them so library hits cannot fill
+    // every `--limit` batch. Only the parent saves the library.
     victory_hle::known_pipelines::use_library(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
     let _ = writeln!(out, "up");
@@ -913,6 +920,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_driver_warm_workers_force_library_loads_off() {
+        let driver = worker_command(PathBuf::from("vicecry.exe"), false);
+        let shared = worker_command(PathBuf::from("vicecry.exe"), true);
+        let loads = |(key, _): (&std::ffi::OsStr, Option<&std::ffi::OsStr>)| key == "VICTORY_LIBRARY_LOADS";
+        assert!(driver.get_envs().any(|entry| loads(entry) && entry.1 == Some("never".as_ref())));
+        assert!(!shared.get_envs().any(loads));
+    }
 
     #[test]
     fn the_worker_wire_results_distinguish_library_hits_from_driver_builds() {
