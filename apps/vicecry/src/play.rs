@@ -155,6 +155,8 @@ const KEPT: &[&str] = &[
     "VICTORY_VRAM_BUDGET_MB",
     "VICTORY_PRELOAD_FILES",
     "VICTORY_PRELOAD_JOBS",
+    "VICTORY_UAV_POOL_MB",
+    "VICTORY_UPLOAD_POOL_MB",
     "VICTORY_CONFIG",
     "VICTORY_GAME_DIR",
     "VICTORY_CACHE_DIR",
@@ -1791,9 +1793,16 @@ mod tests {
     }
 
     #[test]
-    fn play_preserves_explicit_preload_tuning() {
+    fn play_preserves_explicit_preload_and_pool_tuning() {
         assert!(!stale_switch("VICTORY_PRELOAD_FILES"));
         assert!(!stale_switch("VICTORY_PRELOAD_JOBS"));
+        assert!(!stale_switch("VICTORY_UAV_POOL_MB"));
+        assert!(!stale_switch("VICTORY_UPLOAD_POOL_MB"));
+        let mut o = options();
+        o.more = vec!["VICTORY_UAV_POOL_MB=32".to_owned(), "VICTORY_UPLOAD_POOL_MB=96".to_owned()];
+        let (s, _) = settings(&o, &[], None, true);
+        assert_eq!(s.get("VICTORY_UAV_POOL_MB").map(String::as_str), Some("32"));
+        assert_eq!(s.get("VICTORY_UPLOAD_POOL_MB").map(String::as_str), Some("96"));
     }
 
     #[test]
