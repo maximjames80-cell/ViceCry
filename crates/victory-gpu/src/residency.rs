@@ -262,7 +262,6 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
         return false;
     }
     has_upload_reserve(sample_commit(now), bake)
-        && (bake || CURRENT_COMMIT.load(Ordering::Relaxed) >= 1536 * MIB || !near_commit_floor())
 }
 
 /// Whether the staging allocator may commit a brand-new OS upload buffer
