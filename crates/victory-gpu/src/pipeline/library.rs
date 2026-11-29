@@ -815,13 +815,19 @@ fn never_load() -> bool {
     *ON.get_or_init(|| std::env::var("VICTORY_LIBRARY_LOADS").is_ok_and(|v| v.trim() == "never"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    Library,
+    Driver,
+}
+
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored.
-pub(crate) fn pipeline(
+pub(super) fn pipeline(
     name: &str,
     load: impl Fn(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
     create: impl Fn() -> windows::core::Result<ID3D12PipelineState>,
-) -> windows::core::Result<ID3D12PipelineState> {
+) -> windows::core::Result<(ID3D12PipelineState, Source)> {
     let build = || {
         let mut made = create();
         if made.as_ref().is_err_and(|err| err.code() == windows::Win32::Foundation::E_OUTOFMEMORY) {
@@ -853,7 +859,7 @@ pub(crate) fn pipeline(
             return Err(crate::memguard::refusal());
         };
         MADE.fetch_add(1, Ordering::Relaxed);
-        return build();
+        return build().map(|pso| (pso, Source::Driver));
     };
     let began = std::time::Instant::now();
     let (loaded, named, held, during_save) = if never_load() {
@@ -905,7 +911,7 @@ pub(crate) fn pipeline(
                 let label = LABEL.with(|l| l.borrow().clone());
                 format!("pipeline library: loaded {label} in {:.1} ms", began.elapsed().as_secs_f64() * 1e3)
             });
-            return Ok(pso);
+            return Ok((pso, Source::Library));
         }
         Err(e) => e,
     };
@@ -939,7 +945,7 @@ pub(crate) fn pipeline(
             store(library, &wide, &pso);
         }
     }
-    Ok(pso)
+    Ok((pso, Source::Driver))
 }
 
 /// Whether a load from the library is running on any thread.

@@ -458,6 +458,7 @@ pub(crate) struct HostPipeline {
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
     pub(crate) pso: ID3D12PipelineState,
+    pub(super) source: super::library::Source,
     pub(crate) root: ID3D12RootSignature,
     /// Vertex, then pixel stage, or the compute stage.
     pub(crate) stages: Vec<Stage>,
@@ -704,13 +705,14 @@ impl HostPipeline {
                 // SAFETY: as above.
                 || unsafe { host.device.CreateComputePipelineState(&desc) },
             );
-            let pso = match made {
-                Ok(pso) => pso,
+            let (pso, source) = match made {
+                Ok(found) => found,
                 Err(e) => {
                     let dxils: Vec<&[u8]> = stages.iter().filter_map(|(s, _)| s.translated()).map(|t| t.host.dxil.as_slice()).collect();
                     super::refused::failed("compute", shaders, &e, &dxils);
                     // SAFETY: as above.
-                    super::refused::retry(shaders, &dxils, || unsafe { host.device.CreateComputePipelineState(&desc) })?
+                    let pso = super::refused::retry(shaders, &dxils, || unsafe { host.device.CreateComputePipelineState(&desc) })?;
+                    (pso, super::library::Source::Driver)
                 }
             };
             tracing::info!(?shaders, "host pipeline");
@@ -719,6 +721,7 @@ impl HostPipeline {
                 compute: true,
                 mesh: false,
                 pso,
+                source,
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
@@ -789,8 +792,8 @@ impl HostPipeline {
                 &[&code_bytes(&ms), &code_bytes(&ps)],
                 &state,
             );
-            let pso = match mesh_pipeline(&host.device, &root, ms, ps, g, depth_bounds, &name) {
-                Ok(pso) => pso,
+            let (pso, source) = match mesh_pipeline(&host.device, &root, ms, ps, g, depth_bounds, &name) {
+                Ok(found) => found,
                 Err(e) => {
                     let dxils: Vec<&[u8]> = stages.iter().filter_map(|(s, _)| s.translated()).map(|t| t.host.dxil.as_slice()).collect();
                     super::refused::failed("mesh", shaders, &e, &dxils);
@@ -803,6 +806,7 @@ impl HostPipeline {
                 compute: false,
                 mesh: true,
                 pso,
+                source,
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
@@ -895,8 +899,8 @@ impl HostPipeline {
             rect_gs = None;
             made = make(&desc, &name(None));
         }
-        let pso = match made {
-            Ok(pso) => pso,
+        let (pso, source) = match made {
+            Ok(found) => found,
             Err(e) => {
                 let dxils: Vec<&[u8]> = stages.iter().filter_map(|(s, _)| s.translated()).map(|t| t.host.dxil.as_slice()).collect();
                 super::refused::failed("graphics", shaders, &e, &dxils);
@@ -904,7 +908,8 @@ impl HostPipeline {
                     return None;
                 }
                 // SAFETY: as above.
-                super::refused::retry(shaders, &dxils, || unsafe { host.device.CreateGraphicsPipelineState(&desc) })?
+                let pso = super::refused::retry(shaders, &dxils, || unsafe { host.device.CreateGraphicsPipelineState(&desc) })?;
+                (pso, super::library::Source::Driver)
             }
         };
         tracing::info!(?shaders, "host pipeline");
@@ -923,6 +928,7 @@ impl HostPipeline {
             compute: false,
             mesh: false,
             pso,
+            source,
             root,
             stages: bound,
             name: format!("{shaders:?}"),
@@ -969,7 +975,7 @@ fn stream_pipeline<S>(
     device: &ID3D12Device,
     stream: &mut S,
     name: &str,
-) -> windows::core::Result<ID3D12PipelineState> {
+) -> windows::core::Result<(ID3D12PipelineState, super::library::Source)> {
     use windows::core::Interface;
     let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
         SizeInBytes: size_of::<S>(),
@@ -994,7 +1000,7 @@ fn graphics_depth_bounds_pipeline(
     d: &D3D12_GRAPHICS_PIPELINE_STATE_DESC,
     depth: D3D12_DEPTH_STENCIL_DESC1,
     name: &str,
-) -> windows::core::Result<ID3D12PipelineState> {
+) -> windows::core::Result<(ID3D12PipelineState, super::library::Source)> {
     use windows::core::Interface;
     #[repr(C)]
     struct Stream {
@@ -1067,7 +1073,7 @@ fn mesh_pipeline(
     g: &GraphicsState,
     depth_bounds: bool,
     name: &str,
-) -> windows::core::Result<ID3D12PipelineState> {
+) -> windows::core::Result<(ID3D12PipelineState, super::library::Source)> {
     use windows::core::Interface;
     #[repr(C)]
     struct Stream<D> {
@@ -1502,7 +1508,8 @@ mod tests {
         let name = super::super::library::name("mesh test", &root_blob, &[&ms, &ps], &g.describe());
         mesh_pipeline(&host.device, &root, code(&ms), code(&ps), &g, false, &name).expect("made");
         let loaded = super::super::library::LOADED.load(Ordering::Relaxed);
-        mesh_pipeline(&host.device, &root, code(&ms), code(&ps), &g, false, &name).expect("made again");
+        let (_, source) = mesh_pipeline(&host.device, &root, code(&ms), code(&ps), &g, false, &name).expect("made again");
+        assert_eq!(source, super::super::library::Source::Library);
         assert!(
             super::super::library::LOADED.load(Ordering::Relaxed) > loaded,
             "the mesh pipeline was compiled again instead of loaded from the library"
@@ -1639,7 +1646,7 @@ mod tests {
             &[&vs, &ps],
             &g.describe(),
         );
-        let pso = graphics_depth_bounds_pipeline(&host.device, &root, &desc, g.depth1(), &name)
+        let (pso, _) = graphics_depth_bounds_pipeline(&host.device, &root, &desc, g.depth1(), &name)
             .expect("depth-bounds PSO made");
         let loaded = super::super::library::LOADED.load(Ordering::Relaxed);
         graphics_depth_bounds_pipeline(&host.device, &root, &desc, g.depth1(), &name)
