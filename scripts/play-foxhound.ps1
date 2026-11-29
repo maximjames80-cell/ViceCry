@@ -104,6 +104,14 @@ foreach ($item in $More) {
 # What the F1 menu saved: its own choices (VICTORY_MENU_...) stand in for this script's options, and its
 # switches go over the settings below. An empty value unsets a switch.
 $configuredHome = if ($moreSettings.Contains('VICTORY_HOME')) { $moreSettings['VICTORY_HOME'] } else { $env:VICTORY_HOME }
+if ($configuredHome) {
+    # The game starts from the repository, not the caller's current directory.
+    Push-Location -LiteralPath $repo
+    try {
+        $configuredHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($configuredHome)
+    } finally { Pop-Location }
+    if ($moreSettings.Contains('VICTORY_HOME')) { $moreSettings['VICTORY_HOME'] = $configuredHome }
+}
 $homeDir = if ($configuredHome) { $configuredHome } else { Join-Path $env:LOCALAPPDATA 'victory' }
 $menuDir = if ($configuredHome) { $homeDir } else { $repo }
 $menuFile = Join-Path $menuDir 'victory-settings.txt'
