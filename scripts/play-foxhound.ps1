@@ -378,7 +378,9 @@ if ($env:GTA6_ADA_MFG -eq '1') {
 # the preload's and the game's caches to %LOCALAPPDATA% (#751).
 $paths = 'VICTORY_MENU_PAD', 'VICTORY_HOME', 'VICTORY_ADAPTER', 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_STREAMLINE_DIR', 'VICTORY_FIDELITYFX_DIR', 'VICTORY_LOG',
     'VICTORY_PRELOAD_FILES', 'VICTORY_PRELOAD_JOBS', 'VICTORY_UAV_POOL_MB', 'VICTORY_UPLOAD_POOL_MB'
-Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -notin $paths -or ($moreSettings.Contains($_.Name) -and -not $moreSettings[$_.Name])
+} | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 
 $logs = Join-Path $homeDir 'logs'; New-Item -ItemType Directory -Force $logs | Out-Null
