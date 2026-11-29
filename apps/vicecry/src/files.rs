@@ -130,7 +130,7 @@ fn warm_roots(roots: &[PathBuf], cache: &Path, index: &Path, all: bool) -> Resul
                         Ok(()) => {
                             read_files.fetch_add(1, Ordering::Relaxed);
                             read_bytes.fetch_add(record.0, Ordering::Relaxed);
-                            lock(&read_now).push((key_of(path), *record));
+                            lock(read_now).push((key_of(path), *record));
                         }
                         Err(_) => {
                             errors.fetch_add(1, Ordering::Relaxed);
@@ -304,20 +304,20 @@ mod tests {
     fn warms_once_then_only_what_changed() {
         let (_tmp, game, cache) = warm_a_tree();
         let index = tmp_index(&cache);
-        let warmed = warm_roots(&[game.clone()], &cache, &index, false).unwrap();
+        let warmed = warm_roots(std::slice::from_ref(&game), &cache, &index, false).unwrap();
         assert_eq!((warmed.files, warmed.bytes, warmed.left_out), (3, 6_000, 0));
 
-        let warmed = warm_roots(&[game.clone()], &cache, &index, false).unwrap();
+        let warmed = warm_roots(std::slice::from_ref(&game), &cache, &index, false).unwrap();
         assert_eq!((warmed.files, warmed.left_out), (0, 3));
 
         // Rewritten content: a new record, so it is read again. The size
         // changes too, because a file system may stamp two writes inside one
         // of its clock's steps with the same modification time.
         std::fs::write(game.join("gxt").join("strings").join("a.bin"), [3u8; 1_100]).unwrap();
-        let warmed = warm_roots(&[game.clone()], &cache, &index, false).unwrap();
+        let warmed = warm_roots(std::slice::from_ref(&game), &cache, &index, false).unwrap();
         assert_eq!((warmed.files, warmed.left_out), (1, 2));
 
-        let warmed = warm_roots(&[game.clone()], &cache, &index, true).unwrap();
+        let warmed = warm_roots(std::slice::from_ref(&game), &cache, &index, true).unwrap();
         assert_eq!((warmed.files, warmed.left_out), (3, 0));
     }
 
@@ -328,12 +328,12 @@ mod tests {
         let (_tmp, game, cache) = warm_a_tree();
         let index = tmp_index(&cache);
         std::fs::write(cache.join("host-pipelines.bin"), [9u8; 500]).unwrap();
-        let warmed = warm_roots(&[game.clone()], &cache, &index, false).unwrap();
+        let warmed = warm_roots(std::slice::from_ref(&game), &cache, &index, false).unwrap();
         assert_eq!(warmed.files, 4);
 
         // Again: everything warm, the index folder (its .new file left by a
         // stopped write) never counted.
-        let warmed = warm_roots(&[game.clone()], &cache, &index, false).unwrap();
+        let warmed = warm_roots(std::slice::from_ref(&game), &cache, &index, false).unwrap();
         assert_eq!(warmed.left_out, 4);
         assert_eq!(warmed.files, 0);
     }
@@ -374,7 +374,7 @@ mod tests {
         records.insert(exe, record_of(&game.join("game.exe")));
         write_index(&index, &records);
 
-        let warmed = warm_roots(&[game.clone()], &cache, &index, false).unwrap();
+        let warmed = warm_roots(std::slice::from_ref(&game), &cache, &index, false).unwrap();
         assert_eq!((warmed.files, warmed.left_out), (2, 1));
     }
 
