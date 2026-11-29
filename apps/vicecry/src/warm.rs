@@ -227,7 +227,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                 while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut rest = chunk;
                     while !rest.is_empty() && lock(&error).is_none() {
-                        let (completed, ended) = child(rest, |n, ms, outcome| {
+                        let (completed, ended) = child(rest, shared, |n, ms, outcome| {
                             if ms >= SLOW_MS {
                                 let _ = writeln!(lock(&slow_out), "{} {ms:.0}", keys[n]);
                             }
@@ -534,13 +534,21 @@ impl WorkerProgress {
 /// outside a pipeline's "at" and "made" messages are worker errors instead.
 type ChildOutcome = Result<Option<(usize, String)>>;
 
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, WarmResult) -> Result<()>) -> (usize, ChildOutcome) {
+fn worker_command(exe: PathBuf, these: &[usize], shared: bool) -> Command {
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
+    let mut command = Command::new(exe);
+    command.args(["warm", "--these", &list.join(",")]);
+    if !shared {
+        command.env("VICTORY_LIBRARY_LOADS", "never");
+    }
+    command
+}
+
+fn child(these: &[usize], shared: bool, mut each: impl FnMut(usize, f64, WarmResult) -> Result<()>) -> (usize, ChildOutcome) {
     let spawned = std::env::current_exe().and_then(|exe| {
         use std::os::windows::process::CommandExt;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
-        Command::new(exe)
-            .args(["warm", "--these", &list.join(",")])
+        worker_command(exe, these, shared)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .creation_flags(BELOW_NORMAL_PRIORITY_CLASS)
@@ -609,10 +617,9 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, WarmResult) -> Result
 fn make(dir: &Path, these: &str) -> Result<()> {
     let these: Vec<usize> = these.split(',').map(|n| n.parse().context("--these")).collect::<Result<_>>()?;
     let cfg = victory_core::Config::load()?;
-    // Open `host-pipelines.bin` read-only in the child worker so pipelines whose
-    // emitted DXIL bytecode is unchanged hit `Load*Pipeline` in ~0.2 ms instead
-    // of recompiling in the driver. The child exits without saving; `fill_library`
-    // in the parent writes any newly compiled pipelines.
+    // Shared workers can load unchanged pipelines from `host-pipelines.bin`.
+    // Driver-only workers must create them so the same hits do not use up
+    // every `--limit` batch. Only the parent saves the library.
     victory_hle::known_pipelines::use_library(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
     known::make(dir, &these, |n, came| {
@@ -640,6 +647,15 @@ fn make(dir: &Path, these: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_driver_warm_workers_force_library_loads_off() {
+        let driver = worker_command(PathBuf::from("vicecry.exe"), &[5], false);
+        let shared = worker_command(PathBuf::from("vicecry.exe"), &[5], true);
+        let loads = |(key, _): (&std::ffi::OsStr, Option<&std::ffi::OsStr>)| key == "VICTORY_LIBRARY_LOADS";
+        assert!(driver.get_envs().any(|entry| loads(entry) && entry.1 == Some("never".as_ref())));
+        assert!(!shared.get_envs().any(loads));
+    }
 
     #[test]
     fn worker_progress_requires_a_matching_started_pipeline() {
