@@ -395,8 +395,8 @@ try {
     }
     if ($WarmUsed) {
         $warmArgs = @('warm', '--used')
-        if ($settings.VICTORY_PRELOAD_JOBS -match '^[1-9][0-9]*$') {
-            $warmArgs += @('--jobs', $settings.VICTORY_PRELOAD_JOBS)
+        if ($env:VICTORY_PRELOAD_JOBS -match '^[1-9][0-9]*$') {
+            $warmArgs += @('--jobs', $env:VICTORY_PRELOAD_JOBS)
         }
         & $victory @warmArgs 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line }
         exit $LASTEXITCODE

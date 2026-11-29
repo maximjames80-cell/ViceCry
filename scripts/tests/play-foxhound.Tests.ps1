@@ -15,7 +15,8 @@ Describe 'play-foxhound.ps1 -More' {
         Add-Type -OutputType ConsoleApplication -OutputAssembly $fake -TypeDefinition @'
 using System;
 public static class FoxhoundProbe {
-    public static void Main() {
+    public static void Main(string[] args) {
+        Console.WriteLine("args: " + string.Join(" ", args));
         foreach (string name in new[] { "VICTORY_PRELOAD_FILES", "VICTORY_PRELOAD_JOBS", "VICTORY_UAV_POOL_MB" })
             Console.WriteLine(name + "=" + (Environment.GetEnvironmentVariable(name) ?? "<unset>"));
     }
@@ -41,6 +42,7 @@ public static class FoxhoundProbe {
             ($output -join "`n") | Should Match '(?m)^VICTORY_PRELOAD_FILES=<unset>$'
             ($output -join "`n") | Should Match '(?m)^VICTORY_PRELOAD_JOBS=2$'
             ($output -join "`n") | Should Match '(?m)^VICTORY_UAV_POOL_MB=32$'
+            ($output -join "`n") | Should Match '(?m)^args: warm --used --jobs 2$'
         } finally {
             foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
         }
