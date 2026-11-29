@@ -15643,7 +15643,15 @@ impl Host {
         crate::fetchmem::buffer(
             total,
             crate::residency::pressured() || crate::residency::near_commit_floor(),
-            |size| self.shared_buffer(size),
+            |size| {
+                if size == crate::ahead::SIZE
+                    && let Some(made) = crate::ahead::shared()
+                {
+                    return Some(made);
+                }
+                crate::pool::reuse_shared_buffer(&self.device, size)
+                    .or_else(|| self.shared_buffer_own(size))
+            },
             || std::thread::sleep(std::time::Duration::from_millis(5)),
         )
         .map(|((buffer, data), size)| (buffer, data as usize, size))

@@ -641,6 +641,12 @@ fn take_from<B: Clone + 'static>(
     take_from_with_growth(pool, len, align, ripe, || BlockGrowth::Attempted(make()))
 }
 
+fn take_existing<B: Clone + 'static>(pool: &'static Mutex<Pool<B>>, len: u64, align: u64) -> Option<(Piece, B, bool)> {
+    let mut p = lock(pool);
+    let (i, start) = p.cut(len, align, now(), Ripe::ALL)??;
+    p.taken(i, start, len, Ripe::ALL)
+}
+
 fn take_from_with_growth<B: Clone + 'static>(
     pool: &'static Mutex<Pool<B>>,
     len: u64,
@@ -1339,6 +1345,14 @@ pub(crate) static CUT_BUFFERS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2]
 /// `None`: not pooled (switched off, or larger than [`BUFFER_MOST`]) or the
 /// host refused; the caller makes an allocation of its own then.
 pub(crate) fn cpu_buffer(device: &ID3D12Device, kind: CpuBuffer, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    cpu_buffer_with_growth(device, kind, size, true)
+}
+
+pub(crate) fn reuse_shared_buffer(device: &ID3D12Device, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    cpu_buffer_with_growth(device, CpuBuffer::Shared, size, false)
+}
+
+fn cpu_buffer_with_growth(device: &ID3D12Device, kind: CpuBuffer, size: u64, grow: bool) -> Option<(ID3D12Resource, *mut u8)> {
     if !buffers_on() {
         return None;
     }
@@ -1348,7 +1362,7 @@ pub(crate) fn cpu_buffer(device: &ID3D12Device, kind: CpuBuffer, size: u64) -> O
         CpuBuffer::Upload => &UPLOADS,
         CpuBuffer::Shared => &SHARED,
     };
-    let (piece, heap, again) = take_from(pool, len, ALIGN, || Ripe::ALL, || {
+    let make = || {
         let properties = match kind {
             CpuBuffer::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
             CpuBuffer::Shared => D3D12_HEAP_PROPERTIES {
@@ -1381,7 +1395,12 @@ pub(crate) fn cpu_buffer(device: &ID3D12Device, kind: CpuBuffer, size: u64) -> O
             return None;
         }
         Some(heap)
-    })?;
+    };
+    let (piece, heap, again) = if grow {
+        take_from(pool, len, ALIGN, || Ripe::ALL, make)
+    } else {
+        take_existing(pool, len, ALIGN)
+    }?;
     let (flags, state) = match kind {
         CpuBuffer::Upload => (D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ),
         CpuBuffer::Shared => (D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
@@ -1909,6 +1928,18 @@ mod tests {
         let (_, block, reused) = take_from(&POOL, 512, 512, || Ripe::ALL, || Some(7)).unwrap();
         assert_eq!(block, 7);
         assert!(!reused);
+    }
+
+    #[test]
+    fn reuse_only_takes_a_free_piece_without_growing_the_pool() {
+        static POOL: Mutex<Pool<u64>> = Mutex::new(Pool::new(0));
+        assert!(take_existing(&POOL, 1 << 20, 1 << 16).is_none());
+        assert_eq!(lock(&POOL).blocks(), 0);
+
+        lock(&POOL).add(7, 0);
+        let (piece, memory, _) = take_existing(&POOL, 1 << 20, 1 << 16).unwrap();
+        assert_eq!((piece.len, memory), (1 << 20, 7));
+        assert_eq!(lock(&POOL).blocks(), 1);
     }
 
     /// A block is made with the pool's lock let go (making one waits for
