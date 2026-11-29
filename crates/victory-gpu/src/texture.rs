@@ -1101,7 +1101,7 @@ pub(crate) struct Digest(u128);
 /// texture the title placed there may be no memory of the larger ones, and
 /// what lies there is another texture's. (After victory-amd 4436f8f1.)
 /// Whether `list` has recorded [`upload_from`]'s upload of `resource`
-/// from level `first` (or been asked to: see [`UPLOAD_STAGED`]).
+/// from level `first`, or covered it with an earlier upload.
 pub(crate) fn upload_listed(list: &HostList, resource: This, first: u32) -> bool {
     let first = if crate::resource::held_only() { first } else { 0 };
     list.used(upload_key(resource, first))
@@ -1110,6 +1110,21 @@ pub(crate) fn upload_listed(list: &HostList, resource: This, first: u32) -> bool
 /// The key [`upload_from`] asks `HostList::first_use` with.
 fn upload_key(resource: This, first: u32) -> usize {
     1 << 63 | (resource as usize) << 4 | first as usize & 15
+}
+
+fn stage_once<T>(list: &HostList, resource: This, first: u32, stage: impl FnOnce() -> Option<T>) -> Option<T> {
+    let key = upload_key(resource, first);
+    if list.used(key) {
+        return None;
+    }
+    if list.used(resource as usize) && staged_from(resource) <= first {
+        list.first_use(key);
+        return None;
+    }
+    let staged = stage()?;
+    list.first_use(key);
+    list.first_use(resource as usize);
+    Some(staged)
 }
 
 thread_local! {
@@ -1131,22 +1146,15 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     if host_written {
         return;
     }
-    // Once a list for each first level; not again for one that the list's
-    // upload of larger ones held too.
-    if !list.first_use(upload_key(resource, first)) {
-        return;
-    }
-    if !list.first_use(resource as usize) && staged_from(resource) <= first {
-        return;
-    }
-    let Some(copy) = crate::resource::host_copy(resource) else {
+    let Some((copy, staging)) = stage_once(list, resource, first, || {
+        let copy = crate::resource::host_copy(resource)?;
+        ahead::listed(&copy);
+        let staging = staging(resource, &copy, first)?;
+        Some((copy, staging))
+    }) else {
         return;
     };
     let texture = &copy.texture;
-    ahead::listed(&copy);
-    let Some(staging) = staging(resource, &copy, first) else {
-        return;
-    };
     UPLOAD_STAGED.set(true);
     use std::sync::atomic::Ordering::Relaxed;
     let baking = BAKING.get();
@@ -3120,6 +3128,21 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
 #[cfg(test)]
 mod title_memory_tests {
     use super::with_title;
+
+    #[test]
+    fn a_deferred_texture_can_be_staged_later_on_the_same_list() {
+        let Some(list) = super::host().and_then(|h| h.new_list().ok()) else { return };
+        let resource = 0x12340usize as super::This;
+        let first = 0;
+        assert_eq!(super::stage_once(&list, resource, first, || None::<()>), None);
+        assert!(!super::upload_listed(&list, resource, first));
+        assert!(!list.used(resource as usize));
+
+        assert_eq!(super::stage_once(&list, resource, first, || Some(())), Some(()));
+        assert!(super::upload_listed(&list, resource, first));
+        assert!(list.used(resource as usize));
+        assert_eq!(super::stage_once(&list, resource, first, || Some(())), None);
+    }
 
     /// Whether memory is all there is answered by the runtime's views of
     /// physical pages where they lie, and by Windows where none does.
