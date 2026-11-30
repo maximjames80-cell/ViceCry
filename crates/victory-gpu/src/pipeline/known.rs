@@ -385,9 +385,8 @@ pub fn keep_library() {
 
 /// Makes the host pipelines of those of `which` (numbers in the file) and
 /// lets each go again: the driver's cache on disk keeps them. `each` is told
-/// the number before, and what came of it after: milliseconds and whether
-/// there is one.
-pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, bool)>)) {
+/// the number before, and the elapsed time and outcome after.
+pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64, WarmResult)>)) {
     let mut places = HashMap::new();
     walk_shaders(dir, |stage, hash, at, len| {
         places.insert(hash, (stage, at, len));
@@ -413,9 +412,19 @@ pub fn make(dir: &Path, which: &[usize], mut each: impl FnMut(usize, Option<(f64
         let began = std::time::Instant::now();
         let made = parse(entry, &mut read)
             .and_then(|(shaders, g)| HostPipeline::new(&shaders, g.as_deref()))
-            .is_some();
+            .map_or(WarmResult::Refused, |pipeline| match pipeline.source {
+                super::library::Source::Library => WarmResult::Library,
+                super::library::Source::Driver => WarmResult::Driver,
+            });
         each(*n, Some((began.elapsed().as_secs_f64() * 1e3, made)));
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarmResult {
+    Refused,
+    Driver,
+    Library,
 }
 
 /// The shaders and graphics states of the pipelines known in `dir` whose keys

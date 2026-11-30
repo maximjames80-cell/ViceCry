@@ -153,6 +153,10 @@ const KEPT: &[&str] = &[
     // made with no command line at all.
     "VICTORY_SMALL_CARD",
     "VICTORY_VRAM_BUDGET_MB",
+    "VICTORY_PRELOAD_FILES",
+    "VICTORY_PRELOAD_JOBS",
+    "VICTORY_UAV_POOL_MB",
+    "VICTORY_UPLOAD_POOL_MB",
     "VICTORY_CONFIG",
     "VICTORY_GAME_DIR",
     "VICTORY_CACHE_DIR",
@@ -252,16 +256,11 @@ pub(crate) struct Play {
 /// What a preload is, said before it begins.
 pub(crate) fn explain_preload() {
     println!();
-    println!("Preloading: every file of the title is read once, by several readers at once");
-    println!("(Windows' file cache then holds the textures and models, and the run streams them");
-    println!("from memory, not from the disk), every shader is translated, then the pipelines the");
-    println!("game made in earlier runs are built, and those it needs while loading are stored");
-    println!("where it loads them from at the start, so it does not stop to make them while you");
-    println!("play.");
-    println!("This takes a while, and possibly a long time, depending on your hardware (the disk");
-    println!("for the files, the CPU above all for the shaders). A line of what is made comes");
-    println!("every few seconds; a step that stops moving has not stalled, and says so only when");
-    println!("it has really been given up on.");
+    println!("Preloading: shaders are translated and pipelines are built before the game starts.");
+    println!("Pipelines used while loading are stored where the game can load them again.");
+    println!("The full file-cache pass is optional (warm-files or VICTORY_PRELOAD_FILES=1).");
+    println!("This can take a while, mostly on the CPU for shaders and pipelines.");
+    println!("Pipeline workers keep reporting progress even while a pipeline is still being made.");
     println!("What is done is kept: stopped (close this window), the next preload goes on from there.");
     println!("A later update of this build, or a new graphics driver, may need a new preload.");
     println!();
@@ -1487,8 +1486,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
             if let Some(dir) = warm_mark.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            println!("First start with this shader translator: preloading the title's files, shaders and");
-            println!("pipelines before the game starts, once (updates that do not change the shader");
+            println!("First start with this shader translator: preloading shaders and pipelines");
+            println!("before the game starts, once (updates that do not change the shader");
             println!("translator, the card or the driver skip this step automatically). Stopped, the next");
             println!("start goes on where this one stopped; the game starts when it has finished.");
             preload = true;
@@ -1797,6 +1796,18 @@ mod tests {
         }
         assert!(stale_switch("VICTORY_PRELOAD"));
         assert!(stale_switch("VICTORY_LOG_FILE"));
+    }
+
+    #[test]
+    fn play_preserves_explicit_preload_and_pool_tuning() {
+        for name in ["VICTORY_PRELOAD_FILES", "VICTORY_PRELOAD_JOBS", "VICTORY_UAV_POOL_MB", "VICTORY_UPLOAD_POOL_MB"] {
+            assert!(!stale_switch(name), "{name}");
+        }
+        let mut o = options();
+        o.more = vec!["VICTORY_UAV_POOL_MB=32".to_owned(), "VICTORY_UPLOAD_POOL_MB=96".to_owned()];
+        let (s, _) = settings(&o, &[], None, true);
+        assert_eq!(s.get("VICTORY_UAV_POOL_MB").map(String::as_str), Some("32"));
+        assert_eq!(s.get("VICTORY_UPLOAD_POOL_MB").map(String::as_str), Some("96"));
     }
 
     #[test]

@@ -1250,6 +1250,8 @@ pub(crate) mod loose_trace;
 #[cfg(windows)]
 mod make;
 #[cfg(windows)]
+pub(crate) use make::compile_demand;
+#[cfg(windows)]
 pub(crate) mod samplers;
 #[cfg(windows)]
 pub(crate) mod refused;

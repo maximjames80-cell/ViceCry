@@ -537,32 +537,50 @@ static SAVING: AtomicBool = AtomicBool::new(false);
 
 /// `VICTORY_LIBRARY_LOADS=N`: at most N loads in the driver at once (with
 /// many workers loading from one library, single loads blocked for
-/// seconds). Unset, 0 or not a number: no limit.
+/// seconds). Unset, 0 or not a number: no limit unless commit is tight.
 fn load_turn() -> Option<LoadTurn> {
     static MOST: OnceLock<usize> = OnceLock::new();
     let most = *MOST.get_or_init(|| {
         std::env::var("VICTORY_LIBRARY_LOADS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
     });
-    if most == 0 {
+    if most == 0 && !crate::residency::commit_sensitive_host() {
         return None;
     }
     let mut loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
-    while *loading >= most {
-        loading = LOAD_DONE.wait(loading).unwrap_or_else(|e| e.into_inner());
+    loop {
+        let demanded = super::make::compile_demand() == Some(true);
+        if loading.admits(most, crate::residency::near_commit_floor(), demanded) {
+            loading.active += 1;
+            loading.demanded += usize::from(demanded);
+            return Some(LoadTurn(demanded));
+        }
+        loading = LOAD_DONE.wait_timeout(loading, std::time::Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
     }
-    *loading += 1;
-    Some(LoadTurn)
 }
 
-static LOADING: Mutex<usize> = Mutex::new(0);
+struct LibraryLoads {
+    active: usize,
+    demanded: usize,
+}
+
+impl LibraryLoads {
+    fn admits(&self, most: usize, low_commit: bool, demanded: bool) -> bool {
+        (most == 0 || self.active < most)
+            && (!low_commit || self.active == 0 || (demanded && self.demanded == 0))
+    }
+}
+
+static LOADING: Mutex<LibraryLoads> = Mutex::new(LibraryLoads { active: 0, demanded: 0 });
 static LOAD_DONE: Condvar = Condvar::new();
 
-struct LoadTurn;
+struct LoadTurn(bool);
 
 impl Drop for LoadTurn {
     fn drop(&mut self) {
-        *LOADING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        LOAD_DONE.notify_one();
+        let mut loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+        loading.active -= 1;
+        loading.demanded -= usize::from(self.0);
+        LOAD_DONE.notify_all();
     }
 }
 
@@ -815,22 +833,30 @@ fn never_load() -> bool {
     *ON.get_or_init(|| std::env::var("VICTORY_LIBRARY_LOADS").is_ok_and(|v| v.trim() == "never"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    Library,
+    Driver,
+}
+
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored.
-pub(crate) fn pipeline(
+pub(super) fn pipeline(
     name: &str,
     load: impl Fn(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
     create: impl Fn() -> windows::core::Result<ID3D12PipelineState>,
-) -> windows::core::Result<ID3D12PipelineState> {
+) -> windows::core::Result<(ID3D12PipelineState, Source)> {
     let build = || {
         let mut made = create();
         if made.as_ref().is_err_and(|err| err.code() == windows::Win32::Foundation::E_OUTOFMEMORY) {
             // The caller caches permanent failures for the run. Free spare GPU scratch
             // buffers and give transient startup compile memory pressure time to clear.
-            tracing::warn!(pipeline = name, "retrying host pipeline creation after an out-of-memory result");
             crate::host::trim_spare_chunks();
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            made = create();
+            if !crate::residency::near_commit_floor() {
+                tracing::warn!(pipeline = name, "retrying host pipeline creation after an out-of-memory result");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                made = create();
+            }
             if made.as_ref().is_err_and(|err| err.code() == windows::Win32::Foundation::E_OUTOFMEMORY) {
                 // Defer instead of permanently blacklisting the pipeline for the whole run:
                 // `pipeline::make::Pending` will retry once memory pressure subsides.
@@ -853,7 +879,7 @@ pub(crate) fn pipeline(
             return Err(crate::memguard::refusal());
         };
         MADE.fetch_add(1, Ordering::Relaxed);
-        return build();
+        return build().map(|pso| (pso, Source::Driver));
     };
     let began = std::time::Instant::now();
     let (loaded, named, held, during_save) = if never_load() {
@@ -905,9 +931,16 @@ pub(crate) fn pipeline(
                 let label = LABEL.with(|l| l.borrow().clone());
                 format!("pipeline library: loaded {label} in {:.1} ms", began.elapsed().as_secs_f64() * 1e3)
             });
-            return Ok(pso);
+            return Ok((pso, Source::Library));
         }
-        Err(e) => e,
+        Err(e) => {
+            if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY && crate::residency::near_commit_floor() {
+                crate::host::trim_spare_chunks();
+                crate::memguard::refuse_compile(name, crate::memguard::Verdict::Commit, crate::memguard::figures_now());
+                return Err(e);
+            }
+            e
+        }
     };
     // Compiled outside any lock: compiles take up to seconds.
     let pso = {
@@ -939,7 +972,7 @@ pub(crate) fn pipeline(
             store(library, &wide, &pso);
         }
     }
-    Ok(pso)
+    Ok((pso, Source::Driver))
 }
 
 /// Whether a load from the library is running on any thread.
@@ -1063,6 +1096,9 @@ fn store_waiting(library: &Library) {
 pub(crate) fn save(now: bool) {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY_PRESSURED: std::time::Duration = std::time::Duration::from_secs(600);
+    if !now && crate::residency::near_commit_floor() {
+        return;
+    }
     let (Some(dir), Some(library)) = (DIR.get(), library()) else { return };
     {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -1487,6 +1523,17 @@ pub(crate) fn note_used(key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_automatic_low_commit_limit_reserves_a_load_for_demanded_work() {
+        let busy = LibraryLoads { active: 1, demanded: 0 };
+        assert!(!busy.admits(0, true, false));
+        assert!(busy.admits(0, true, true));
+        assert!(!busy.admits(1, true, true));
+        let demanded_busy = LibraryLoads { active: 2, demanded: 1 };
+        assert!(!demanded_busy.admits(0, true, true));
+        assert!(demanded_busy.admits(0, false, false));
+    }
 
     /// A size the host cannot give is refused, not fatal; others are zeros.
     #[test]

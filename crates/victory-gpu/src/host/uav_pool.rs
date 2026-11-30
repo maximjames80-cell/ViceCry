@@ -33,6 +33,9 @@ const UAV_SPARE_MOST: u64 = 256 << 20;
 /// Maximum bytes kept in [`UAV_SPARE`] when [`crate::residency::limited_host_ram`] is true.
 const UAV_SPARE_LIMITED: u64 = 128 << 20;
 
+/// Maximum idle scratch retained by the small-card profile.
+const UAV_SPARE_SMALL_CARD: u64 = 64 << 20;
+
 /// Largest single scratch UAV buffer rounded to a power of two and cached.
 const UAV_SPARE_MAX_ITEM: u64 = 16 << 20;
 
@@ -64,8 +67,22 @@ pub(super) fn uav_pool() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_UAV_POOL").is_none_or(|v| v != "0"))
 }
 
+/// Idle scratch budget; `VICTORY_UAV_POOL_MB` overrides the host or card default.
 pub(super) fn uav_spare_limit() -> u64 {
-    if crate::residency::limited_host_ram() {
+    static LIMIT: OnceLock<u64> = OnceLock::new();
+    *LIMIT.get_or_init(|| uav_spare_limit_for(
+        std::env::var("VICTORY_UAV_POOL_MB").ok().and_then(|v| v.trim().parse().ok()),
+        crate::smallcard::small_card(),
+        crate::residency::limited_host_ram(),
+    ))
+}
+
+fn uav_spare_limit_for(asked_mb: Option<u64>, small_card: bool, limited_ram: bool) -> u64 {
+    if let Some(mb) = asked_mb {
+        mb.saturating_mul(1 << 20)
+    } else if small_card {
+        UAV_SPARE_SMALL_CARD
+    } else if limited_ram {
         UAV_SPARE_LIMITED
     } else {
         UAV_SPARE_MOST
@@ -265,6 +282,15 @@ mod tests {
     use std::time::Instant;
 
     static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn small_cards_keep_less_idle_uav_scratch_unless_overridden() {
+        assert_eq!(uav_spare_limit_for(None, true, false), 64 << 20);
+        assert_eq!(uav_spare_limit_for(None, false, true), 128 << 20);
+        assert_eq!(uav_spare_limit_for(None, false, false), 256 << 20);
+        assert_eq!(uav_spare_limit_for(Some(192), true, true), 192 << 20);
+        assert_eq!(uav_spare_limit_for(Some(0), true, true), 0);
+    }
 
     struct PoolModeGuard(u8);
 

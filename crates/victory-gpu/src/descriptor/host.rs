@@ -8969,6 +8969,18 @@ void main() {
         }
     }
 
+    #[test]
+    fn a_staging_retry_leaves_other_slots_due_and_returns_next_frame() {
+        let mut q = TextureQueue::default();
+        q.written(1, 4, 0, false);
+        q.written(2, 4, 0, false);
+        let write = q.due(4, 2).iter().find(|d| d.0 == 1).unwrap().1;
+        q.later(1, write, 4, 1);
+        assert_eq!(q.due(4, 2)[0].0, 2);
+        assert_eq!(q.due(4, 2).len(), 1);
+        assert!(q.due(5, 2).contains(&(1, write)));
+    }
+
     /// The queue's marks say which slots it holds, by the write of each
     /// entry: set by writes and memory made due, kept by looks, uploads in
     /// part and makes of a slot it holds, cleared when the slot leaves.

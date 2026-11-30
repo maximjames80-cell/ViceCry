@@ -166,6 +166,7 @@ fn volume_space(root: &str) -> Option<(u64, u64)> {
 // The texture sweep may run for seconds inside a single submitted frame.
 static NEXT_COMMIT_SAMPLE: AtomicU64 = AtomicU64::new(0);
 static AVAILABLE_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);
+static CURRENT_COMMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn allocation_error(error: &windows::core::Error) {
@@ -198,9 +199,26 @@ fn sample_commit(now: u64) -> u64 {
             .is_ok()
         && let Some(status) = memory_status()
     {
+        CURRENT_COMMIT.store(status.ullAvailPageFile, Ordering::Relaxed);
         AVAILABLE_COMMIT.store(available_commit(&status), Ordering::Relaxed);
     }
     AVAILABLE_COMMIT.load(Ordering::Relaxed)
+}
+
+pub(crate) fn commit_sensitive_host() -> bool {
+    limited_host_ram() || crate::smallcard::small_card()
+}
+
+pub(crate) fn near_commit_floor() -> bool {
+    if !commit_sensitive_host() {
+        return false;
+    }
+    sample_commit(crate::host::coarse_ms());
+    near_floor(CURRENT_COMMIT.load(Ordering::Relaxed), crate::memguard::floors().commit)
+}
+
+pub(crate) fn near_floor(commit: u64, floor: u64) -> bool {
+    floor != 0 && commit < floor.saturating_add(GIB)
 }
 
 /// Whether the shared GPU memory budget is under 10 GiB (7.2 GB on a
@@ -254,7 +272,7 @@ pub(crate) fn allow_staging_growth(bake: bool) -> bool {
     if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) {
         return false;
     }
-    has_growth_reserve(sample_commit(now), bake)
+    has_growth_reserve(sample_commit(now), bake) && (bake || !near_commit_floor())
 }
 
 pub(crate) fn limited_host_ram() -> bool {
@@ -298,6 +316,7 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
+    crate::memguard::warn_low_commit(status.ullAvailPageFile);
     let (physical, commit) = (status.ullAvailPhys, available_commit(&status));
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     let was = pressured();
@@ -431,6 +450,15 @@ mod tests {
         assert!(small_budget(7224 * MIB));
         assert!(!small_budget(16 * GIB));
         assert!(!small_budget(0), "no answer is not a small budget");
+    }
+
+    #[test]
+    fn optional_work_leaves_headroom_above_the_current_commit_floor() {
+        assert!(near_floor(419 * MIB, 4 * GIB));
+        assert!(near_floor(5 * GIB - 1, 4 * GIB));
+        assert!(!near_floor(5 * GIB, 4 * GIB));
+        assert!(!near_floor(0, 0));
+        assert!(!near_floor(u64::MAX, 4 * GIB));
     }
 
     #[test]

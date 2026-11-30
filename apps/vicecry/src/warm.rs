@@ -15,12 +15,12 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use victory_hle::known_pipelines as known;
+use victory_hle::{known_pipelines as known, known_pipelines::WarmResult};
 
 /// Pipelines a process makes before another takes its place: the compiler's
 /// and the translations' memory goes with it.
@@ -135,6 +135,11 @@ fn warm_batch_size(used: bool) -> usize {
     if used { AT_ONCE_USED } else { AT_ONCE }
 }
 
+fn worker_count(jobs: Option<usize>, cores: usize, small: bool) -> usize {
+    let default = (cores * 2 / 3).max(1);
+    jobs.unwrap_or(if small { default.min(2) } else { default }).max(1)
+}
+
 pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>, worker: bool) -> Result<()> {
     let dir = folder()?;
     if worker {
@@ -153,8 +158,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     // so 88k pipelines never bloat `host-pipelines.bin`).
     let shared = shared_on() && used;
     let (exe_fingerprint, card) = fingerprint();
+    // Older exe-scoped marks could describe a library hit instead of a driver build.
+    let driver_fingerprint = format!("driver-{exe_fingerprint}");
     let shared_fingerprint = mark_fingerprint(&known::fingerprint(), "", &card, true);
-    let fingerprint = if shared { shared_fingerprint.clone() } else { exe_fingerprint.clone() };
+    let fingerprint = if shared { &shared_fingerprint } else { &exe_fingerprint };
+    let done_fingerprint = if shared { &shared_fingerprint } else { &driver_fingerprint };
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
     let keys = known::keys(&dir);
@@ -168,7 +176,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let mut done: HashSet<&str> = HashSet::new();
     for line in listed.lines() {
         if let Some((of, key)) = line.split_once(' ')
-            && of == fingerprint
+            && of == done_fingerprint
             && (!shared || library_there)
         {
             done.insert(key);
@@ -180,7 +188,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     } else {
         std::fs::read_to_string(&bad_file).unwrap_or_default()
     };
-    let bad = bad_keys(&listed_bad, &fingerprint);
+    let bad = bad_keys(&listed_bad, fingerprint);
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
     let slow = std::fs::read_to_string(dir.join("slow-pipelines.txt")).unwrap_or_default();
@@ -196,10 +204,19 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
     all.truncate(limit.unwrap_or(usize::MAX));
+    let driver_done: HashSet<_> = if shared && !again {
+        listed.lines().filter_map(|line| {
+            let (of, key) = line.split_once(' ')?;
+            (of == driver_fingerprint).then_some(key)
+        }).collect()
+    } else {
+        HashSet::new()
+    };
+    let (cached, all): (Vec<_>, Vec<_>) = all.into_iter().partition(|&n| driver_done.contains(keys[n].as_str()));
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
+    let workers = worker_count(jobs, cores, victory_hle::smallcard::small_card());
     println!(
-        "{} pipelines known, {} made before ({fingerprint}, on {card}), {} bad; {} to make, {jobs} worker processes",
+        "{} pipelines known, {} made before ({done_fingerprint}, on {card}), {} bad; {} to make, {workers} worker processes",
         keys.len(),
         done.len(),
         bad.len(),
@@ -208,14 +225,15 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let batch = warm_batch_size(used);
     let shared_state = Shared {
         keys: &keys,
-        fingerprint: &fingerprint,
+        fingerprint,
+        driver_fingerprint: &driver_fingerprint,
         shared_marks: shared,
         state: Mutex::new((Vec::<f64>::new(), 0usize, 0usize)),
         done_out: Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?),
         slow_out: Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?),
         bad_out: Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?),
         // (Read back by the runs: these are made beside the others, not before.)
-        made: Mutex::new(Vec::<usize>::new()),
+        made: Mutex::new(cached),
         progress: Mutex::new((0usize, 0f64, Instant::now())),
         leftover: Mutex::new(Vec::new()),
         threads: AtomicUsize::new(1),
@@ -226,6 +244,10 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     };
     if all.is_empty() {
         println!("0 made in {:.0} s", began.elapsed().as_secs_f64());
+        let made = shared_state.made.into_inner().unwrap_or_else(|e| e.into_inner());
+        if !made.is_empty() {
+            fill_library(&dir, &keys, fingerprint, &made, &shared_state.done_out, jobs)?;
+        }
         return Ok(());
     }
     println!(
@@ -234,7 +256,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         PROGRESS_EVERY.as_secs(),
         LONGEST.as_secs()
     );
-    shared_state.run_pass(&all, jobs, 0);
+    shared_state.run_pass(&all, workers, 0);
     // The pipelines a worker left behind (it hung or died mid-batch): tried
     // again with fresh workers, less the one each was at (quarantined above).
     for pass in 1..PASSES {
@@ -248,7 +270,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
             rest.len(),
             rest.len().div_ceil(batch),
         );
-        shared_state.run_pass(&rest, jobs, pass);
+        shared_state.run_pass(&rest, workers, pass);
     }
     let left = lock(&shared_state.leftover).len();
     if left > 0 {
@@ -272,7 +294,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         let mut made = shared_state.made.into_inner().unwrap_or_else(|e| e.into_inner());
         made.sort_unstable();
         if !made.is_empty() {
-            fill_library(&dir, &keys, &fingerprint, &made, &shared_state.done_out)?;
+            fill_library(&dir, &keys, fingerprint, &made, &shared_state.done_out, jobs)?;
         }
     }
     Ok(())
@@ -284,8 +306,8 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
 struct Shared<'a> {
     keys: &'a [String],
     fingerprint: &'a str,
-    /// Marks go into the shared pipeline library (`fill_library`) instead of
-    /// `warm-done.txt` while the warm selects by earlier runs.
+    driver_fingerprint: &'a str,
+    /// Whether to also fill the shared pipeline library after the workers exit.
     shared_marks: bool,
     /// (each pipeline's ms, those with no host pipeline, those that ended a worker)
     state: Mutex<(Vec<f64>, usize, usize)>,
@@ -312,23 +334,24 @@ impl Shared<'_> {
     /// One pipeline made: its journal marks, its time, and a line of progress
     /// every [`PROGRESS_COUNT`] pipelines or [`PROGRESS_EVERY`], whichever
     /// comes first.
-    fn note(&self, n: usize, ms: f64, there: bool) {
+    fn note(&self, n: usize, ms: f64, outcome: WarmResult) {
         if ms >= SLOW_MS {
             let _ = writeln!(lock(&self.slow_out), "{} {ms:.0}", self.keys[n]);
         }
         let mut state = lock(&self.state);
         state.0.push(ms);
-        state.1 += usize::from(!there);
+        state.1 += usize::from(outcome == WarmResult::Refused);
         drop(state);
         // One with no host pipeline was left out (a pipeline the run's
         // switches leave out, such as `CS_RaytracingResolve` without the
         // structure builder) or refused: not done, so that a warm with other
         // switches still makes it.
         // Shared: marked once the library has it (`fill_library`).
-        if there && self.shared_marks {
+        if outcome != WarmResult::Refused && self.shared_marks {
             lock(&self.made).push(n);
-        } else if there {
-            let _ = writeln!(lock(&self.done_out), "{} {}", self.fingerprint, self.keys[n]);
+        }
+        if outcome == WarmResult::Driver {
+            let _ = writeln!(lock(&self.done_out), "{} {}", self.driver_fingerprint, self.keys[n]);
         }
         let mut p = lock(&self.progress);
         p.0 += 1;
@@ -357,8 +380,29 @@ impl Shared<'_> {
         self.pass.store(pass, Ordering::Relaxed);
         let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
+            let (working, idle) = mpsc::channel::<()>();
+            s.spawn(move || {
+                loop {
+                    let interval = PROGRESS_EVERY.saturating_sub(lock(&self.progress).2.elapsed());
+                    if idle.recv_timeout(interval) != Err(mpsc::RecvTimeoutError::Timeout) {
+                        break;
+                    }
+                    let mut progress = lock(&self.progress);
+                    if progress.2.elapsed() >= PROGRESS_EVERY {
+                        println!(
+                            "made {} of {} pipelines, {:.0} s, workers still running",
+                            progress.0, self.total, self.began.elapsed().as_secs_f64()
+                        );
+                        progress.2 = Instant::now();
+                    }
+                }
+            });
             for _ in 0..threads {
-                s.spawn(|| {
+                let working = working.clone();
+                let next = &next;
+                let chunks = &chunks;
+                s.spawn(move || {
+                    let _working = working;
                     let mut respawns = RESPAWNS;
                     // The worker of this thread: started with the first batch
                     // that needs it, kept for the batches after, replaced
@@ -375,7 +419,7 @@ impl Shared<'_> {
                             },
                         };
                         if worker.is_none() {
-                            match Worker::start() {
+                            match Worker::start(self.shared_marks) {
                                 Ok(started) => worker = Some(started),
                                 Err(e) => {
                                     if respawns == 0 {
@@ -390,7 +434,7 @@ impl Shared<'_> {
                             }
                         }
                         let working = worker.as_mut().expect("set or returned just above");
-                        let (made, ended) = working.drive(chunk, |n, ms, there| self.note(n, ms, there));
+                        let (made, ended) = working.drive(chunk, |n, ms, outcome| self.note(n, ms, outcome));
                         if matches!(ended, Ended::Done) {
                             // The worker stays, for the next batch on the same stdin.
                             continue;
@@ -424,6 +468,7 @@ impl Shared<'_> {
                     }
                 });
             }
+            drop(working);
         });
         self.threads.store(1, Ordering::Relaxed);
     }
@@ -466,15 +511,23 @@ struct Worker {
     cv: Arc<Condvar>,
 }
 
+fn worker_command(exe: PathBuf, shared: bool) -> Command {
+    let mut command = Command::new(exe);
+    command.args(["warm", "--worker"]);
+    if !shared {
+        command.env("VICTORY_LIBRARY_LOADS", "never");
+    }
+    command
+}
+
 impl Worker {
     /// Starts a worker of its own: `warm --worker`, idle in the PC's eyes, its
     /// stdin and stdout ours.
-    fn start() -> Result<Worker, String> {
+    fn start(shared: bool) -> Result<Worker, String> {
         let exe = std::env::current_exe().map_err(|e| format!("could not start worker: {e}"))?;
         use std::os::windows::process::CommandExt;
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
-        let mut process = Command::new(exe)
-            .args(["warm", "--worker"])
+        let mut process = worker_command(exe, shared)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -497,7 +550,7 @@ impl Worker {
     /// kills the worker when it says nothing for [`STARTUP`] (before its first
     /// pipeline word) or [`LONGEST`] (after one). A batch that ended well
     /// leaves the worker alive, for the next batch.
-    fn drive(&self, these: &[usize], mut each: impl FnMut(usize, f64, bool) + Send) -> (usize, Ended) {
+    fn drive(&self, these: &[usize], mut each: impl FnMut(usize, f64, WarmResult) + Send) -> (usize, Ended) {
         {
             let line = these.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
             let written = {
@@ -555,11 +608,11 @@ impl Worker {
                     }
                     let mut words = line.split(' ');
                     if words.next() == Some("made")
-                        && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
-                        && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
+                        && let (Some(n), Some(ms), Some(code)) = (words.next(), words.next(), words.next())
+                        && let (Ok(n), Ok(ms), Some(outcome)) = (n.parse(), ms.parse(), warm_result(code))
                     {
                         lock(&batch).0 += 1;
-                        each(n, ms, there == "1");
+                        each(n, ms, outcome);
                     } else if line.starts_with("done") {
                         lock(&batch).1 = true;
                         cv.notify_all();
@@ -593,16 +646,32 @@ impl Worker {
     }
 }
 
+fn warm_code(result: WarmResult) -> &'static str {
+    match result {
+        WarmResult::Refused => "0",
+        WarmResult::Driver => "1",
+        WarmResult::Library => "2",
+    }
+}
+
+fn warm_result(code: &str) -> Option<WarmResult> {
+    match code {
+        "0" => Some(WarmResult::Refused),
+        "1" => Some(WarmResult::Driver),
+        "2" => Some(WarmResult::Library),
+        _ => None,
+    }
+}
+
 /// What a `--worker` process does: batches of pipeline numbers arrive on its
 /// stdin, one line at a time; it makes each batch and says `done`. The words
-/// per pipeline are as `--these`'s were: `at n` before one, `made n ms there`
-/// after. When its stdin closes (the warm is over, or it was stopped), it ends.
+/// per pipeline are `at n` before one, `made n ms outcome` after.
+/// When its stdin closes (the warm is over, or it was stopped), it ends.
 fn worker_main(dir: &Path) -> Result<()> {
     let cfg = victory_core::Config::load()?;
-    // Open `host-pipelines.bin` read-only in the worker so pipelines whose
-    // emitted DXIL bytecode is unchanged hit `Load*Pipeline` in ~0.2 ms instead
-    // of recompiling in the driver. The worker exits without saving; the
-    // parent's `fill_library` writes any newly compiled pipelines.
+    // Shared workers load unchanged pipelines from `host-pipelines.bin`.
+    // Driver-only workers must create them so library hits cannot fill
+    // every `--limit` batch. Only the parent saves the library.
     victory_hle::known_pipelines::use_library(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
     let _ = writeln!(out, "up");
@@ -621,9 +690,9 @@ fn worker_main(dir: &Path) -> Result<()> {
         known::make(dir, &these, |n, came| {
             let told = match came {
                 None => writeln!(out, "at {n}"),
-                Some((ms, there)) => {
+                Some((ms, outcome)) => {
                     made += 1;
-                    writeln!(out, "made {n} {ms:.2} {}", u8::from(there))
+                    writeln!(out, "made {n} {ms:.2} {}", warm_code(outcome))
                 }
             };
             if told.and_then(|()| out.flush()).is_err() {
@@ -649,7 +718,7 @@ fn make(dir: &Path, these: &str) -> Result<()> {
     known::make(dir, &these, |n, came| {
         let told = match came {
             None => writeln!(out, "at {n}"),
-            Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
+            Some((ms, outcome)) => writeln!(out, "made {n} {ms:.2} {}", warm_code(outcome)),
         };
         if told.and_then(|()| out.flush()).is_err() {
             // Whoever asked is gone.
@@ -697,22 +766,23 @@ fn mark_fingerprint(base: &str, program: &str, card: &str, shared: bool) -> Stri
     h.finalize().to_hex()[..16].to_owned()
 }
 
-/// Makes the host pipelines of `made` (the workers' driver cache has them) in this process,
-/// so that each is stored in the game's host pipeline library, and saves it. Each is marked
-/// done after a save that has it, so an interrupted pass keeps its marks true.
-fn fill_library(dir: &Path, keys: &[String], fingerprint: &str, made: &[usize], done_out: &Mutex<std::fs::File>) -> Result<()> {
-    /// Threads making at once (`VICTORY_WARM_LIBRARY_THREADS`, 1 to 16).
-    const THREADS: usize = 8;
+fn fill_library_threads(jobs: Option<usize>, library_threads: Option<usize>, small: bool, pipelines: usize) -> usize {
+    jobs.map(|n| n.max(1))
+        .or_else(|| library_threads.map(|n| n.clamp(1, 16)))
+        .unwrap_or(if small { 2 } else { 8 })
+        .min(pipelines)
+}
+
+/// Loads or makes the host pipelines of `made` in this process and saves the game's
+/// host pipeline library. Each is marked done after a save that has it.
+fn fill_library(dir: &Path, keys: &[String], fingerprint: &str, made: &[usize], done_out: &Mutex<std::fs::File>, jobs: Option<usize>) -> Result<()> {
     /// Saved (and marked) again after this many pipelines (each save is the whole file).
     const SAVE_EVERY: usize = 1000;
     let began = Instant::now();
     let cfg = victory_core::Config::load()?;
     known::use_library(cfg.cache_subdir("shaders")?);
-    let threads = std::env::var("VICTORY_WARM_LIBRARY_THREADS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(THREADS)
-        .clamp(1, 16);
+    let library_threads = std::env::var("VICTORY_WARM_LIBRARY_THREADS").ok().and_then(|v| v.trim().parse().ok());
+    let threads = fill_library_threads(jobs, library_threads, victory_hle::smallcard::small_card(), made.len());
     let (count, stored) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let pending = Mutex::new(Vec::<usize>::new());
     let flush = || {
@@ -733,8 +803,8 @@ fn fill_library(dir: &Path, keys: &[String], fingerprint: &str, made: &[usize], 
                 let mut last = None;
                 known::make(dir, &these, |n, came| match came {
                     None => last = Some(n),
-                    Some((_, there)) => {
-                        if there && last == Some(n) {
+                    Some((_, outcome)) => {
+                        if outcome != WarmResult::Refused && last == Some(n) {
                             stored.fetch_add(1, Ordering::Relaxed);
                             lock(pending).push(n);
                         }
@@ -761,8 +831,8 @@ fn fill_library(dir: &Path, keys: &[String], fingerprint: &str, made: &[usize], 
 }
 
 fn library_workers(jobs: Option<usize>, pipelines: usize) -> usize {
-    let requested = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()) * 2 / 3);
-    requested.max(1).min(pipelines)
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    worker_count(jobs, cores, victory_hle::smallcard::small_card()).min(pipelines)
 }
 
 /// `vicecry preload`'s last step: the pipelines a run makes while it loads
@@ -825,8 +895,8 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
             let (count, made, total, dir) = (&count, &made, all.len(), &dir);
             s.spawn(move || {
                 known::make(dir, &these, |_, came| {
-                    let Some((_, there)) = came else { return };
-                    made.fetch_add(usize::from(there), Ordering::Relaxed);
+                    let Some((_, outcome)) = came else { return };
+                    made.fetch_add(usize::from(outcome != WarmResult::Refused), Ordering::Relaxed);
                     let n = count.fetch_add(1, Ordering::Relaxed) + 1;
                     if n.is_multiple_of(500) {
                         println!("{n} of {total} in the library, {:.0} s", began.elapsed().as_secs_f64());
@@ -853,6 +923,31 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_driver_warm_workers_force_library_loads_off() {
+        let driver = worker_command(PathBuf::from("vicecry.exe"), false);
+        let shared = worker_command(PathBuf::from("vicecry.exe"), true);
+        let loads = |(key, _): (&std::ffi::OsStr, Option<&std::ffi::OsStr>)| key == "VICTORY_LIBRARY_LOADS";
+        assert!(driver.get_envs().any(|entry| loads(entry) && entry.1 == Some("never".as_ref())));
+        assert!(!shared.get_envs().any(loads));
+    }
+
+    #[test]
+    fn the_worker_wire_results_distinguish_library_hits_from_driver_builds() {
+        for outcome in [WarmResult::Refused, WarmResult::Driver, WarmResult::Library] {
+            assert_eq!(warm_result(warm_code(outcome)), Some(outcome));
+        }
+        assert_eq!(warm_result("unknown"), None);
+    }
+
+    #[test]
+    fn a_small_card_defaults_to_two_workers_but_keeps_the_override() {
+        assert_eq!(worker_count(None, 16, true), 2);
+        assert_eq!(worker_count(None, 1, true), 1);
+        assert_eq!(worker_count(Some(8), 16, true), 8);
+        assert_eq!(worker_count(None, 16, false), 10);
+    }
+
     /// A pipeline that ended a process stays out under the fingerprint it did
     /// so under, and is tried again under another; lines without one stay out
     /// whatever the fingerprint, and those with the fingerprint first are read.
@@ -877,6 +972,16 @@ mod tests {
         assert_eq!(library_workers(Some(64), 3), 3);
         assert_eq!(library_workers(Some(2), 9), 2);
         assert_eq!(library_workers(Some(0), 1), 1);
+    }
+
+    #[test]
+    fn shared_library_fill_honors_jobs_before_the_library_specific_default() {
+        assert_eq!(fill_library_threads(Some(6), None, true, 30), 6);
+        assert_eq!(fill_library_threads(Some(6), Some(12), true, 30), 6);
+        assert_eq!(fill_library_threads(Some(0), None, true, 30), 1);
+        assert_eq!(fill_library_threads(None, Some(32), true, 30), 16);
+        assert_eq!(fill_library_threads(None, None, true, 30), 2);
+        assert_eq!(fill_library_threads(None, None, false, 3), 3);
     }
 
     #[test]

@@ -124,6 +124,17 @@ pub(crate) fn floors() -> Floors {
 /// Compiles refused (put off), since the start.
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn warn_low_commit(free_commit: u64) {
+    use std::sync::atomic::AtomicBool;
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if free_commit < floors().commit && !SAID.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            free_commit_mb = free_commit >> 20,
+            "Windows is running low on committed memory: enable a system-managed page file or set it to at least 16 GB on a drive with enough free space"
+        );
+    }
+}
+
 thread_local! {
     /// Set when a compile on this thread was refused for the PC's memory
     /// ([`take_deferred`]).
@@ -134,6 +145,9 @@ thread_local! {
 /// in the log (the first, and every power of two after), and told to the
 /// pipeline's maker, which makes the pipeline again later.
 pub(crate) fn refuse_compile(what: &str, verdict: Verdict, figures: Option<Figures>) {
+    if let Some(f) = figures.filter(|_| verdict == Verdict::Commit) {
+        warn_low_commit(f.free_commit);
+    }
     let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
     if n == 1 || n.is_power_of_two() {
         tracing::warn!(
