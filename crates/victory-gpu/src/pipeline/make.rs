@@ -601,7 +601,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 // Made here, or waited for while a worker makes it.
                 let began = Instant::now();
                 p.make();
-                compute_spent(frame, began.elapsed());
+                let elapsed = began.elapsed();
+                crate::host::note_pipeline_wait(elapsed);
+                compute_spent(frame, elapsed);
             } else {
                 let frame = crate::frame::current();
                 wait(p, frame);
@@ -1070,6 +1072,7 @@ fn wait(p: &Pending, frame: u64) {
         boost(p, false);
     }
     let waited = started.elapsed().min(left);
+    crate::host::note_pipeline_wait(started.elapsed());
     if screen
         && screen_wait_once()
         && p.made.get().is_none()

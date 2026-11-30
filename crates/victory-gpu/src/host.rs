@@ -1017,6 +1017,13 @@ pub(crate) fn log_removal_context() {
 static SUBMISSION_US: [std::sync::atomic::AtomicU64; 2] =
     [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
 
+static PIPELINE_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PRESENT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn note_pipeline_wait(elapsed: std::time::Duration) {
+    PIPELINE_WAIT_US.fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+}
+
 /// After submissions: shader-written ranges compared and copied back into
 /// title memory (microseconds, bytes that differed), since the last
 /// frame-rate line.
@@ -13876,6 +13883,13 @@ impl Meter {
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
+        let pipeline_ms = PIPELINE_WAIT_US.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames;
+        let present_ms = PRESENT_US.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames;
+        if ms >= 200.0 {
+            tracing::info!(frame_ms = ms, gpu_wait_ms = gpu, pipeline_wait_ms = pipeline_ms,
+                prepare_copy_ms = copy_ms, prepare_texture_ms = texture_ms, readback_ms = back_ms,
+                dxgi_present_ms = present_ms, "slow frames: accumulated CPU timings per frame (threads can overlap)");
+        }
         let dropped = crate::draw::take_dropped() as f64 / frames;
         let indirect = crate::list::take_indirect() as f64 / frames;
         let left_out = crate::pipeline::take_left_out() as f64 / frames;
@@ -14887,7 +14901,9 @@ impl Host {
                 video,
             );
             let called = crate::streamline::present_called(&presenting);
+            let began = Instant::now();
             let shown = p.swap_chain.Present(0, if p.presents_tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) });
+            PRESENT_US.fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
             let mut retry = None;
             if shown.is_err() && p.presents_tearing {
                 // A white window on an RTX 5070 at 1440p (2026-11-28): presents that may tear
@@ -14897,7 +14913,9 @@ impl Host {
                 // Do not double-invoke `Present` on a Streamline or FSR 3 proxy swap chain
                 // within the same frame bracket; the next frame presents without tearing.
                 if !crate::streamline::swap_chain_is_proxied() {
+                    let began = Instant::now();
                     retry = Some(p.swap_chain.Present(0, DXGI_PRESENT(0)).0);
+                    PRESENT_US.fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
                 }
             } else if shown.is_err() && !p.present_refused {
                 p.present_refused = true;
@@ -15008,10 +15026,15 @@ impl Host {
         height: u32,
         format: DXGI_FORMAT,
     ) -> windows::core::Result<Presenter> {
-        let hwnd = match title_window() {
+        let existing = title_window();
+        let hwnd = match existing {
             Some(hwnd) => hwnd,
             None => window(width, height)?,
         };
+        // SAFETY: a plain query of the presentation window.
+        let window_thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
+        tracing::info!(existing_window = existing.is_some(), window_thread, present_thread = thread_id(),
+            "presentation window selected");
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
