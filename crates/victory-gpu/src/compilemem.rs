@@ -118,11 +118,18 @@ pub(crate) fn admit(figures: Option<Figures>, floors: Floors, running: usize, ex
 /// One compile in progress.
 struct Running {
     id: u64,
+    demanded: bool,
     name: String,
     private_at_start: u64,
     peak_private: u64,
     /// The most compiles that ran with this one (itself included).
     overlap: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Request {
+    throttle: bool,
+    demand: Option<bool>,
 }
 
 #[derive(Default)]
@@ -153,16 +160,25 @@ impl State {
         floors: Floors,
         private: u64,
         gated: bool,
-        just_failed: bool,
+        request: Request,
     ) -> (Verdict, u64) {
+        let expected = self.estimator.expected();
         let mut verdict = if gated {
-            admit(figures, floors, self.running.len(), self.estimator.expected(), just_failed)
+            let ordinary = admit(figures, floors, self.running.len(), expected, request.throttle);
+            let reserved = (self.running.len() as u64).saturating_add(1).saturating_mul(expected);
+            if request.demand == Some(false) && crate::memguard::decide(reserved, figures, floors).refuses() {
+                Verdict::Commit
+            } else {
+                ordinary
+            }
         } else {
             Verdict::Allow
         };
-        // Short of free physical memory (a soft floor): compiles go one at a
-        // time, never refused for that alone.
-        if verdict == Verdict::Throttle && self.running.is_empty() {
+        // The soft floor allows one compile and a turn for a requested
+        // pipeline alongside background work. Neither bypasses the commit floor.
+        let demanded = request.demand == Some(true);
+        let demand_turn = demanded && !self.running.iter().any(|r| r.demanded);
+        if verdict == Verdict::Throttle && (self.running.is_empty() || demand_turn) {
             verdict = Verdict::Allow;
         }
         let id = self.next_id;
@@ -170,7 +186,7 @@ impl State {
             self.next_id += 1;
             self.started += 1;
             self.started_since_line += 1;
-            self.running.push(Running { id, name: name.to_owned(), private_at_start: private, peak_private: private, overlap: 1 });
+            self.running.push(Running { id, demanded, name: name.to_owned(), private_at_start: private, peak_private: private, overlap: 1 });
             let n = self.running.len() as u64;
             self.most_at_once = self.most_at_once.max(n);
             for r in &mut self.running {
@@ -252,7 +268,9 @@ pub(crate) fn begin(name: &str) -> Option<Permit> {
         let private = process_memory().private;
         let low_commit = commit_sensitive && figures.is_some_and(|f| crate::residency::near_floor(f.free_commit, floors.commit));
         let throttle = low_commit || crate::residency::upload_refused();
-        let (verdict, id) = state.try_start(name, figures, floors, private, gated, throttle);
+        let demand = if commit_sensitive { crate::pipeline::compile_demand() } else { None };
+        let request = Request { throttle, demand };
+        let (verdict, id) = state.try_start(name, figures, floors, private, gated, request);
         if verdict == Verdict::Allow {
             if waited {
                 state.waited += 1;
@@ -382,7 +400,7 @@ mod tests {
     }
 
     fn start(s: &mut State, name: &str, f: Option<Figures>, private: u64) -> Verdict {
-        s.try_start(name, f, floors(), private, true, false).0
+        s.try_start(name, f, floors(), private, true, Request::default()).0
     }
 
     #[test]
@@ -458,10 +476,25 @@ mod tests {
         assert_eq!(admit(f, floors(), 1, GB, false), Verdict::Allow);
         // The state does the same: the first starts, the second is not let.
         let mut s = State::default();
-        assert_eq!(s.try_start("a", f, floors(), 0, true, true).0, Verdict::Allow);
-        assert_eq!(s.try_start("b", f, floors(), 0, true, true).0, Verdict::Throttle);
+        let throttled = Request { throttle: true, demand: None };
+        assert_eq!(s.try_start("a", f, floors(), 0, true, throttled).0, Verdict::Allow);
+        assert_eq!(s.try_start("b", f, floors(), 0, true, throttled).0, Verdict::Throttle);
         // Off: it makes no difference.
-        assert_eq!(s.try_start("c", f, floors(), 0, false, true).0, Verdict::Allow);
+        assert_eq!(s.try_start("c", f, floors(), 0, false, throttled).0, Verdict::Allow);
+    }
+
+    #[test]
+    fn a_demanded_compile_has_a_turn_ahead_of_speculation_without_ignoring_commit() {
+        let mut s = State::default();
+        let speculative = Request { throttle: true, demand: Some(false) };
+        let demanded = Request { throttle: true, demand: Some(true) };
+        let room = figures(GB, 6 * GB);
+        assert_eq!(s.try_start("no room for demand", figures(GB, 5 * GB - 1), floors(), 0, true, speculative).0, Verdict::Commit);
+        assert_eq!(s.try_start("background", room, floors(), 0, true, speculative).0, Verdict::Allow);
+        assert_eq!(s.try_start("short of commit", figures(GB, 5 * GB - 1), floors(), 0, true, demanded).0, Verdict::Commit);
+        assert_eq!(s.try_start("more speculation", room, floors(), 0, true, speculative).0, Verdict::Throttle);
+        assert_eq!(s.try_start("demanded", room, floors(), 0, true, demanded).0, Verdict::Allow);
+        assert_eq!(s.try_start("another demanded", figures(2 * GB, 6 * GB), floors(), 0, true, demanded).0, Verdict::Throttle);
     }
 
     #[test]
@@ -493,7 +526,7 @@ mod tests {
         // Off: everything goes ahead.
         let mut off = State::default();
         for _ in 0..20 {
-            assert_eq!(off.try_start("p", figures(GB, GB), floors(), 0, false, false).0, Verdict::Allow);
+            assert_eq!(off.try_start("p", figures(GB, GB), floors(), 0, false, Request::default()).0, Verdict::Allow);
         }
     }
 

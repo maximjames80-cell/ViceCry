@@ -547,22 +547,40 @@ fn load_turn() -> Option<LoadTurn> {
         return None;
     }
     let mut loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
-    while *loading >= if crate::residency::near_commit_floor() { 1 } else if most == 0 { usize::MAX } else { most } {
-        loading = LOAD_DONE.wait(loading).unwrap_or_else(|e| e.into_inner());
+    loop {
+        let demanded = super::make::compile_demand() == Some(true);
+        if loading.admits(most, crate::residency::near_commit_floor(), demanded) {
+            loading.active += 1;
+            loading.demanded += usize::from(demanded);
+            return Some(LoadTurn(demanded));
+        }
+        loading = LOAD_DONE.wait_timeout(loading, std::time::Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
     }
-    *loading += 1;
-    Some(LoadTurn)
 }
 
-static LOADING: Mutex<usize> = Mutex::new(0);
+struct LibraryLoads {
+    active: usize,
+    demanded: usize,
+}
+
+impl LibraryLoads {
+    fn admits(&self, most: usize, low_commit: bool, demanded: bool) -> bool {
+        (most == 0 || self.active < most)
+            && (!low_commit || self.active == 0 || (demanded && self.demanded == 0))
+    }
+}
+
+static LOADING: Mutex<LibraryLoads> = Mutex::new(LibraryLoads { active: 0, demanded: 0 });
 static LOAD_DONE: Condvar = Condvar::new();
 
-struct LoadTurn;
+struct LoadTurn(bool);
 
 impl Drop for LoadTurn {
     fn drop(&mut self) {
-        *LOADING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        LOAD_DONE.notify_one();
+        let mut loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+        loading.active -= 1;
+        loading.demanded -= usize::from(self.0);
+        LOAD_DONE.notify_all();
     }
 }
 
@@ -1505,6 +1523,17 @@ pub(crate) fn note_used(key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_automatic_low_commit_limit_reserves_a_load_for_demanded_work() {
+        let busy = LibraryLoads { active: 1, demanded: 0 };
+        assert!(!busy.admits(0, true, false));
+        assert!(busy.admits(0, true, true));
+        assert!(!busy.admits(1, true, true));
+        let demanded_busy = LibraryLoads { active: 2, demanded: 1 };
+        assert!(!demanded_busy.admits(0, true, true));
+        assert!(demanded_busy.admits(0, false, false));
+    }
 
     /// A size the host cannot give is refused, not fatal; others are zeros.
     #[test]

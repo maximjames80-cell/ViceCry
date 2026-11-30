@@ -49,6 +49,7 @@ pub(crate) struct Pending {
     /// whether a draw or dispatch has requested it yet.
     key: String,
     used: AtomicBool,
+    demanded: AtomicBool,
     /// A pass over the screen ([`GraphicsState::screen_pass`]) or a confirmed
     /// opening-scene / bake producer that must never sit behind cold RT shaders.
     screen: bool,
@@ -372,6 +373,7 @@ impl Pending {
             made: OnceLock::new(),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
+            demanded: AtomicBool::new(false),
             reported_missing: AtomicBool::new(false),
             maker: AtomicU64::new(0),
             waiters: AtomicU32::new(0),
@@ -390,9 +392,10 @@ impl Pending {
         (self.screen || self.character) && screens_first()
     }
 
-    fn make(&self) {
+    fn make(self: &Arc<Self>) {
         self.make_with(|| {
             let began = Instant::now();
+            let _request = BuildRequest::enter(self.clone());
             let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
             super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
             made
@@ -423,6 +426,28 @@ impl Pending {
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
         done.notify_all();
     }
+}
+
+thread_local! {
+    static BUILD_REQUEST: std::cell::RefCell<Option<Arc<Pending>>> = const { std::cell::RefCell::new(None) };
+}
+
+struct BuildRequest(Option<Arc<Pending>>);
+
+impl BuildRequest {
+    fn enter(p: Arc<Pending>) -> Self {
+        Self(BUILD_REQUEST.replace(Some(p)))
+    }
+}
+
+impl Drop for BuildRequest {
+    fn drop(&mut self) {
+        BUILD_REQUEST.replace(self.0.take());
+    }
+}
+
+pub(crate) fn compile_demand() -> Option<bool> {
+    BUILD_REQUEST.with_borrow(|r| r.as_ref().map(|p| p.demanded.load(Ordering::Relaxed)))
 }
 
 /// How long a pipeline whose compile the memory guard put off waits before it
@@ -772,6 +797,7 @@ pub(crate) fn now(p: &Arc<Pending>) -> bool {
     if p.left_out.is_some() {
         return false;
     }
+    p.demanded.store(true, Ordering::Relaxed);
     p.make();
     p.made.get().is_some_and(|made| made.is_some())
 }
@@ -1351,6 +1377,7 @@ impl Queue {
     }
 
     fn pop_ready(&mut self, screens_only: bool, asked_only: bool, slow_limit: usize, speculative: bool) -> Option<Arc<Pending>> {
+        let speculative = speculative && !(screens_only && asked_only);
         // Requested work can keep stale early entries behind an unclaimed one.
         // Sweep on a worker, only after enough promotions to pay for this scan.
         let early_slots = self.early.len() + self.slow.len();
@@ -1558,6 +1585,9 @@ static AVAILABLE: Condvar = Condvar::new();
 /// Start or promote work for a draw without waiting behind the entire early
 /// list. Queue changes and worker claims happen under the same lock.
 fn start(p: &Arc<Pending>, priority: u8) {
+    if priority == REQUESTED {
+        p.demanded.store(true, Ordering::Relaxed);
+    }
     if p.queue_state.load(Ordering::Relaxed) >= priority || p.retry_waits() {
         return;
     }
@@ -1669,9 +1699,10 @@ fn workers() -> bool {
             QUEUE.lock().unwrap_or_else(|e| e.into_inner()).early_compute_cap = cap;
         }
         let screens = if screens_first() { SCREEN_WORKERS } else { 0 };
+        let reserve_screen = screens > 0 && crate::residency::commit_sensitive_host();
         for i in 0..workers + screens + asked_workers() {
             let screens_only = (workers..workers + screens).contains(&i);
-            let asked_only = i >= workers + screens;
+            let asked_only = i >= workers + screens || (reserve_screen && i == workers);
             let spawned = std::thread::Builder::new()
                 .name(format!("victory-pipelines-{i}"))
                 .spawn(move || {
@@ -1807,6 +1838,32 @@ fn drained() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_observes_demand_added_after_the_worker_took_it() {
+        let p = Arc::new(Pending::new(Vec::new(), None));
+        let request = BuildRequest::enter(p.clone());
+        assert_eq!(compile_demand(), Some(false));
+        p.demanded.store(true, Ordering::Relaxed);
+        assert_eq!(compile_demand(), Some(true));
+        drop(request);
+        assert_eq!(compile_demand(), None);
+    }
+
+    #[test]
+    fn the_reserved_screen_worker_leaves_background_work_for_other_workers() {
+        let early = Arc::new(Pending::new(Vec::new(), None));
+        early.queue_state.store(EARLY, Ordering::Relaxed);
+        let asked = Arc::new(Pending::new(Vec::new(), None));
+        asked.queue_state.store(REQUESTED, Ordering::Relaxed);
+        let mut queue = Queue::new();
+        queue.screen.push_back(early.clone());
+        queue.screen.push_back(asked.clone());
+
+        assert!(Arc::ptr_eq(&queue.pop_in(true, true, 1).unwrap(), &asked));
+        assert!(queue.pop_in(true, true, 1).is_none());
+        assert!(Arc::ptr_eq(&queue.pop_in(true, false, 1).unwrap(), &early));
+    }
 
     /// The slow limit is lifted once a warm library serves the run, unless
     /// forced on (`VICTORY_PIPELINE_SLOW=1`).
