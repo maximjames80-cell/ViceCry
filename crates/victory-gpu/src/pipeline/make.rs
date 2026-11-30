@@ -15,7 +15,7 @@
 //! The default budget is half a second per title frame. A pass the title
 //! runs only once and whose pipeline takes longer is lost. Passes over the
 //! screen (no vertex input, no depth) have workers and a longer budget of
-//! their own ([`screen_budget`]): the title fills its lighting tables with
+//! their own ([`wait_budget`]): the title fills its lighting tables with
 //! such draws once, at the world's first frame, and behind a world's worth of
 //! pipelines they were dropped; that run had no lamps and no diffuse light to
 //! its end (run textures-d2, the first after a new translation; Belobug
@@ -509,32 +509,30 @@ pub(crate) fn hashes(p: &Pending) -> String {
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
-/// Waiting allowed per title frame, over all threads.
-fn wait_budget() -> Duration {
-    static BUDGET: OnceLock<Duration> = OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        let millis = std::env::var("VICTORY_PIPELINE_WAIT_MS")
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(500);
-        tracing::info!(millis, "host pipeline wait budget per frame");
-        Duration::from_millis(millis)
-    })
+/// Waiting allowed per title frame. A screen budget of 0 uses the ordinary budget instead.
+fn wait_budget(screen: bool, low_commit: bool) -> Duration {
+    static BUDGET: [OnceLock<Option<u64>>; 2] = [const { OnceLock::new() }; 2];
+    let var = if screen { "VICTORY_SCREEN_WAIT_MS" } else { "VICTORY_PIPELINE_WAIT_MS" };
+    let configured = *BUDGET[usize::from(screen)].get_or_init(|| {
+        let configured = std::env::var(var).ok().and_then(|v| v.trim().parse::<u64>().ok());
+        tracing::info!(var, millis = wait_budget_millis(configured, screen, false), "host pipeline wait budget per frame");
+        configured
+    });
+    Duration::from_millis(wait_budget_millis(configured, screen, low_commit))
 }
 
-/// As [`wait_budget`], for passes over the screen (`VICTORY_SCREEN_WAIT_MS`,
-/// 10 s; 0: like the others). Below the title's 30 s watchdog.
-fn screen_budget() -> Duration {
-    static BUDGET: OnceLock<Duration> = OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        let millis = std::env::var("VICTORY_SCREEN_WAIT_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10_000);
-        Duration::from_millis(millis)
+fn wait_budget_millis(configured: Option<u64>, screen: bool, low_commit: bool) -> u64 {
+    configured.unwrap_or(match (screen, low_commit) {
+        (false, false) => 500,
+        (true, false) => 10_000,
+        (false, true) => 25,
+        (true, true) => 75,
     })
 }
 
 /// Whether passes over the screen go before the others.
 fn screens_first() -> bool {
-    !screen_budget().is_zero()
+    !wait_budget(true, false).is_zero()
 }
 
 /// `VICTORY_CHARACTER_WAIT=1`: draws of skinned meshes wait for their
@@ -597,7 +595,8 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // (A compile put off for memory is not waited for: nothing makes it
         // until its pause is over.)
         if !p.retry_waits() {
-            if p.graphics.is_none() && compute_waits() && compute_room(frame) {
+            let low_commit = crate::residency::near_commit_floor();
+            if !low_commit && p.graphics.is_none() && compute_waits() && compute_room(frame) {
                 // Made here, or waited for while a worker makes it.
                 let began = Instant::now();
                 p.make();
@@ -606,7 +605,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 compute_spent(frame, elapsed);
             } else {
                 let frame = crate::frame::current();
-                wait(p, frame);
+                wait(p, frame, low_commit);
                 if p.graphics.is_some() && p.made.get().is_none() {
                     p.dropped_draws.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1013,12 +1012,12 @@ fn screen_wait_once() -> bool {
 }
 
 /// Waits for `p` while frame `frame` has budget left.
-fn wait(p: &Pending, frame: u64) {
+fn wait(p: &Pending, frame: u64, low_commit: bool) {
     let screen = p.waits_as_screen();
     if screen && p.ran_out.load(Ordering::Relaxed) {
         return;
     }
-    let budget = if screen { screen_budget() } else { wait_budget() };
+    let budget = wait_budget(screen, low_commit);
     let room = held_room();
     if budget.is_zero() || room.is_some_and(|r| r.is_zero()) {
         return;
@@ -1807,6 +1806,16 @@ fn drained() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_commit_lowers_default_waits_but_keeps_explicit_budgets() {
+        assert_eq!(wait_budget_millis(None, false, false), 500);
+        assert_eq!(wait_budget_millis(None, true, false), 10_000);
+        assert_eq!(wait_budget_millis(None, false, true), 25);
+        assert_eq!(wait_budget_millis(None, true, true), 75);
+        assert_eq!(wait_budget_millis(Some(0), false, true), 0);
+        assert_eq!(wait_budget_millis(Some(600), true, true), 600);
+    }
 
     /// The slow limit is lifted once a warm library serves the run, unless
     /// forced on (`VICTORY_PIPELINE_SLOW=1`).
