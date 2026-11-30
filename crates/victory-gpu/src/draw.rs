@@ -4559,14 +4559,18 @@ impl State {
                 timed(3, || readable(list, sampled.kind, view));
                 crate::texture::PICKING.set(None);
             }
-            // A failed or deferred staging allocation leaves this slot due.
-            // Publishing it or marking it served would lose the only retry for
-            // some materials.
-            if ahead.is_none()
-                && (crate::residency::take_staging_deferred() || crate::residency::upload_refused())
-            {
+            // An optional upload that couldn't grow staging mustn't block
+            // later slots that can reuse it. Keep the slot due next frame.
+            let deferred = ahead.is_none() && crate::residency::take_staging_deferred();
+            let refused = ahead.is_none() && crate::residency::upload_refused();
+            if refused || (deferred && !frame_pass) {
                 served = false;
                 break;
+            }
+            if deferred {
+                served = false;
+                tells.tell(index, write, Told::Later(frame, 1));
+                continue;
             }
             if let (Some(sync), Some(key), Some(handle)) = (sync.as_deref_mut(), bake_key, heap.handle(index)) {
                 if let Some(copy) = crate::resource::host_copy(resource) {
