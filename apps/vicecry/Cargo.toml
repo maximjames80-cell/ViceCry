@@ -1,44 +1,55 @@
 [package]
 name = "vicecry"
 description = "Command-line front end: inspect, census, convert, run."
-version.workspace = true
+version = "0.7.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "vicecry"
+path = "src/main.rs"
+
 [dependencies]
-victory-core.workspace = true
-victory-pe.workspace = true
-victory-loader.workspace = true
-victory-hle.workspace = true
-victory-shader = { workspace = true, features = ["host"] }
-victory-game.workspace = true
-victory-formats.workspace = true
+vicecry-core.workspace = true
+vicecry-pe.workspace = true
+vicecry-loader.workspace = true
+vicecry-hle.workspace = true
+vicecry-shader = { workspace = true, features = ["host"] }
+vicecry-game.workspace = true
+# Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
+vicecry-gpu.workspace = true
+# The offline pipeline-check memo (`translate/prepare.rs`).
+vicecry-pipeline.workspace = true
+mimalloc.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-# The main monitor's size, for the output size's default (`native_1440p::size`).
-windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
+vicecry-tracy.workspace = true
+vicecry-ultrawide.workspace = true
+tracing.workspace = true
 
 [features]
+replay = ["vicecry-gpu/replay"]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
 diagnostics = [
-    "victory-core/diagnostics",
-    "victory-hle/diagnostics",
-    "victory-loader/diagnostics",
-    "victory-shader/diagnostics",
+    "vicecry-core/diagnostics",
+    "vicecry-gpu/diagnostics",
+    "vicecry-hle/diagnostics",
+    "vicecry-loader/diagnostics",
+    "vicecry-shader/diagnostics",
 ]
-# The A/B switches (`VICTORY_AB`) in a build without the rest of diagnostics.
-ab = ["victory-hle/ab"]
+# A Tracy profiler client (`vicecry-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["vicecry-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`vicecry-gpu` `aftermath.rs`, `VICECRY_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["vicecry-hle/aftermath"]
 
 [lints]
 workspace = true

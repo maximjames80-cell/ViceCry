@@ -1,0 +1,3 @@
+@echo off
+echo ViceCry setup (VortexAI) - building the runtime and launcher...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-helper.ps1" %*
