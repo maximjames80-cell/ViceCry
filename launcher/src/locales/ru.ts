@@ -1,5 +1,7 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "Движение панелей, меню и выделений. Отключите для максимальной стабильности или на медленных устройствах.",
+  "Animations": "Анимация",
   "Apply FSR preset": "Применить профиль FSR",
   "Check setup again after changing the runner or paths.": "Проверьте конфигурацию снова после смены слоя совместимости или путей.",
   "Check the runner in System before playing.": "Проверьте слой совместимости в разделе «Система» перед игрой.",
@@ -407,7 +409,6 @@ export default {
   "Built-in MFG-Unlocker": "Встроенный MFG-Unlocker",
   "Button Prompts": "Подсказки кнопок",
   "Button prompts saved": "Подсказки кнопок сохранены",
-  "Buy me a Ko-fi": "Угостить кофе",
   "CPU threads used for rendering. Choose 5 to 8.": "Число потоков процессора для рендеринга. Выберите от 5 до 8.",
   "Cache": "Кэш",
   "Cache directory: {0}": "Каталог кэша: {0}",
@@ -1306,7 +1307,6 @@ export default {
   "Sun screen-space shadows": "Экранные тени от солнца",
   "Sun shadow quality": "Качество теней от солнца",
   "Support VICECRY": "Поддержать",
-  "Support VICECRY on Ko-fi": "Поддержать VICECRY на Ko-fi",
   "Surface": "Поверхность",
   "Surface Hover": "Поверхность при наведении",
   "Swap Camera Shoulder": "Смена плеча камеры",

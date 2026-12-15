@@ -375,7 +375,7 @@ test('startup recovery renders localized notices and opens only the relevant des
     }
   }
   const state = {
-    Element, capturedButton: null, drawSettingsTabContent() {}, settingsTab: "keybinds", async refreshPcChecks() {}, updateSystemBadge() {},
+    Element, capturedButton: null, drawSettingsTabContent() {}, settingsTab: "keybinds", async refreshPcChecks() {}, resetTuningFetch() {}, updateSystemBadge() {},
     app: { addEventListener(type, handler) { handlers[type] = handler } },
     document: {
       addEventListener(type, handler) { capture[type] = handler },

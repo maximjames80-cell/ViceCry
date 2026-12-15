@@ -51,6 +51,7 @@ function fixture() {
     },
     updateChrome() {},
     refreshPcChecks: async () => calls.push('checks'),
+    resetTuningFetch: () => calls.push('reset-tuning'),
     selectedRuntimes: () => ({ pending: [] }), setupChecks: [], t: (text, ...args) => text.replace(/\{(\d+)\}/g, (_, i) => args[i]),
     refreshSettings() {},
     refreshRuntimes: () => calls.push('runtimes'),
@@ -71,7 +72,7 @@ test('legacy links focus the new tab and reveal the right System section', () =>
   s.selectTab('Runtimes', true)
   assert.equal(s.pane.innerHTML, 'system')
   assert.equal(s.pane['aria-labelledby'], 'tab-System')
-  assert.deepEqual(s.calls.splice(0), ['checks', 'runtimes', 'focus tab-System', 'scroll runtime-section'])
+  assert.deepEqual(s.calls.splice(0), ['reset-tuning', 'checks', 'runtimes', 'focus tab-System', 'scroll runtime-section'])
   s.canvas.scrollTop = 600
   s.selectTab('Setup', true)
   assert.equal(s.canvas.scrollTop, 0)

@@ -5,7 +5,7 @@ import { t } from '../i18n'
 import { flushSettingWrites, saveConfig, saveTitleSetting } from '../persistence'
 import { isNvidiaGpu, tx } from '../render'
 import { state } from '../state'
-import type { TuneProcess } from '../types'
+import type { TuneProcess, TuningState } from '../types'
 import { esc } from '../ui'
 import { views } from '../views'
 
@@ -155,13 +155,45 @@ export function renderPcTuning(): string {
     </section>`
 }
 
+// The System page mounts the tuning card on every renderPane. Re-rendering
+// from here unconditionally made mounted() call refreshTuning again and spun
+// the webview's event loop until nothing on the page answered clicks (the
+// "one click and the launcher is dead" freeze). mounted() must fetch once per
+// entry into the tab, never per re-render; refreshTuning itself only redraws
+// when the fetched state actually differs from what the page was drawn with
+// and drops stale responses from superseded requests.
+let tuningRequest = 0
+let renderedTuning: string | null = null
+let tuningFetched = false
+
+// The shell calls this when the System tab is entered so the next mount
+// fetches fresh tuning state instead of reusing the previous visit's.
+export function resetTuningFetch(): void {
+  tuningFetched = false
+}
+
+export function mountTuningCard(): void {
+  if (tuningFetched) return
+  tuningFetched = true
+  void refreshTuning()
+}
+
 export async function refreshTuning(): Promise<void> {
+  const request = ++tuningRequest
+  let next: TuningState | null = null
   try {
-    state.tuningState = await invoke('pc_tuning_state', { config: state.config })
+    next = await invoke<TuningState | null>('pc_tuning_state', { config: state.config })
   } catch {
-    state.tuningState = null
+    next = null
   }
-  if (state.tab === 'System') views.renderPane()
+  if (request !== tuningRequest) return
+  state.tuningState = next
+  tuningFetched = true
+  if (state.tab !== 'System') return
+  const snapshot = JSON.stringify(next)
+  if (snapshot === renderedTuning) return
+  renderedTuning = snapshot
+  views.renderPane()
 }
 
 async function loadTuningProcesses(): Promise<void> {

@@ -211,6 +211,12 @@ fn default_language() -> String {
     "auto".into()
 }
 
+/// Launcher UI animations stay on unless the user turns them off. Older
+/// config files predate the switch, so the serde default keeps them animated.
+fn default_animations() -> bool {
+    true
+}
+
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
 ];
@@ -240,6 +246,9 @@ pub struct Config {
     pub pc_tuning: PcTuning,
     #[serde(rename = "rememberWindowState")]
     pub remember_window_state: bool,
+    /// Switch for the launcher's own UI animations (Settings → Launcher).
+    #[serde(default = "default_animations")]
+    pub animations: bool,
 }
 
 impl Default for Config {
@@ -253,6 +262,7 @@ impl Default for Config {
             language: default_language(),
             pc_tuning: PcTuning::default(),
             remember_window_state: true,
+            animations: true,
         }
     }
 }

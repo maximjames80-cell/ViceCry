@@ -2500,6 +2500,15 @@ html[dir="rtl"] .link-btn[data-jump-settings="graphics"] > svg {
   }
 }
 
+/* User switch (Settings → Launcher): stop every launcher animation and
+   transition, independent of the operating system's motion preference. */
+html[data-animations='off'] *,
+html[data-animations='off'] *::before,
+html[data-animations='off'] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   /* A nonzero duration also transitions inherited visibility on the header,
      leaving Close hidden during the synchronous focus handoff. */

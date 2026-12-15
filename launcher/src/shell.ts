@@ -27,6 +27,7 @@ import {
   installRuntimeIds,
   refreshPcChecks,
   refreshRuntimes,
+  resetTuningFetch,
   runSetupAction,
   systemPage,
 } from './pages/system'
@@ -418,6 +419,7 @@ function selectTab(destination: string, focus = false): void {
     if (canvas) canvas.scrollTop = 0
     if (state.tab === 'Settings' || state.tab === 'Play') void refreshSettings()
     if (state.tab === 'System') {
+      resetTuningFetch()
       void refreshPcChecks().then(updateSystemBadge)
       if (!state.runtimeBusy) void refreshRuntimes()
     }

@@ -476,7 +476,14 @@ pub(super) fn build(
             .env("VICECRY_DSTORAGE_PRIORITY", "match")
             .env("VICECRY_RECORD_PRIORITY", "1")
             .env("VICECRY_TEXTURE_AT_CACHE", "1")
-            .env("VICECRY_EARLY_DEPTH_RECOVER", "1");
+            .env("VICECRY_EARLY_DEPTH_RECOVER", "1")
+            // Small-card busy-area guard: on 13 GB hosts the game plus the
+            // launcher webview run close to the commit limit. When free
+            // system RAM dips below this floor the runtime skips new
+            // *optional* host copies, which keeps Windows out of the
+            // pagefile during crowded scenes. Rendered quality is untouched
+            // (optional copies only, and the gate reopens automatically).
+            .env("VICECRY_HOST_RAM_FLOOR_MB", "512");
     }
 
     if kind == Kind::Shaders {

@@ -1,22 +1,22 @@
 # ViceCry
 
-**ViceCry** (entwickelt von **vortexalbania** / **VortexAI**) ist eine Windows-x64-Kompatibilitätsschicht für Xbox-Series-Titel. Der Spieler liefert seine eigene Kopie des Titels; ViceCry übersetzt die Konsolen-APIs auf Direct3D 12 und bringt grafische Extras (DLSS/FSR/XeSS, Frame Generation, Ultrawide, Keyboard/Maus) mit.
+**ViceCry** (developed by **vortexalbania** / **VortexAI**) is a Windows-x64 compatibility layer for Xbox Series titles. You supply your own copy of the title; ViceCry translates the console APIs to Direct3D 12 and adds the graphics extras (DLSS/FSR/XeSS, Frame Generation, Ultrawide, keyboard/mouse).
 
-ViceCry wird von **vortexalbania / VortexAI** entwickelt (GPL-3.0-or-later) und fokussiert **schwache Laptops**: wenig VRAM, wenig RAM, maximale Frames. Projekt-Repository: **https://github.com/maximjames80-cell/ViceCry**.
+ViceCry is developed by **vortexalbania / VortexAI** (GPL-3.0-or-later) and focuses on **weak laptops**: little VRAM, little RAM, maximum frames. Project repository: **https://github.com/maximjames80-cell/ViceCry**.
 
-**Diese Repository und ihre Release-ZIPs enthalten keinerlei Original-Spieldateien, Spielcode, Spiel-Assets, Saves oder proprietäre SDK-Binaries.** Eigene Kopie des Titels mitbringen. Unabhängig von Entwickler und Publisher des Spiels.
+**This repository and its release ZIPs contain no original game files, game code, game assets, saves, or proprietary SDK binaries.** Bring your own copy of the title. Independent of the game's developer and publisher.
 
 ---
 
-##Diese Fork: für 4-GB-Karten gebaut
+## This fork: built for 4 GB cards
 
-ViceCry 1.0 zielt auf Hardware wie einen Laptop mit **RTX 3050 Ti (4 GB VRAM, ~3,3 GB nutzbar)** und **13 GB RAM**:
+ViceCry 1.0 targets hardware such as a laptop with an **RTX 3050 Ti (4 GB VRAM, ~3.3 GB usable)** and **13 GB RAM**:
 
-- **ViceCry Boost-Preset** (`series-s`-Profil, **volle Spielqualität** — keine Textur-, Beleuchtungs-, Schatten- oder Dichte-Reduktionen —, VRAM-Budget hart bei 2,75 GB mit Desktop-Reserve): im Launcher unter **Setup → Empfohlenes Preset** oder per Umgebungsvariable.
-- **VRAM-Gouverneur**: Residency und Streaming-Pools bleiben unter dem Budget, bevor Windows anfängt, VRAM in den Pagefile zu spillen (früher verwerfen statt ruckeln).
-- **Host-RAM-Boden** (`VICECRY_HOST_RAM_FLOOR_MB`): hält den Layer unter ~10 GB Prozess-RAM auf 13-GB-Systemen.
-- **Frame-Generation-Werkbank**: DLSS-FG 2x (MFG-Unlocker) oder FSR-FG als Fallback, Reflex Boost — interne FPS werden verdoppelt dargestellt.
-- **40-FPS-Frame-Limit** im Boost-Preset: stabile 15–20 FPS intern und 30–40 FPS dargestellt — auch in vollen Orten. Reflex Boost hält die GPU-Takte hoch, das Spiel läuft mit Above-Normal-Prozesspriorität.
+- **ViceCry Boost preset** (`series-s` profile, **full game quality** — no texture, lighting, shadow or density reductions —, VRAM budget hard-capped at 2.75 GB with desktop headroom): in the launcher under **System → ViceCry Boost** or via environment variable.
+- **VRAM governor**: residency and streaming pools stay under the budget before Windows starts spilling VRAM to the pagefile (evict early instead of stuttering).
+- **Host RAM floor** (`VICECRY_HOST_RAM_FLOOR_MB`): keeps the layer under ~10 GB of process RAM on 13 GB systems.
+- **Frame Generation workbench**: DLSS-FG 2x (MFG-Unlocker) or FSR-FG as fallback, Reflex Boost — internal frames are presented doubled.
+- **40 FPS frame limit** in the Boost preset: a stable 15–20 FPS internal and 30–40 FPS presented — also in crowded areas. Reflex Boost keeps GPU clocks high and the game runs with Above-Normal process priority.
 - **NVIDIA GeForce RTX** is the tested Windows configuration. **AMD Radeon RDNA 2 and newer** support is experimental. Start with FSR and leave NVIDIA features off. GPUs without mesh shaders may show missing objects. Intel graphics remain unverified.
 - Selected Radeon RX 7000 cards enable the car glass shader by default. RX 6000, RX 9000 and unrecognized Radeon devices skip it because some drivers hang or crash during compilation. Car windows may appear dark or flicker when it is skipped. Set `VICECRY_AMD_GLASS_PREPASS=0` before starting the launcher to disable the shader on other Radeon cards.
 - Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2. For experimental Linux support, see the [Linux guide](linux/README.md).
@@ -25,15 +25,15 @@ ViceCry 1.0 zielt auf Hardware wie einen Laptop mit **RTX 3050 Ti (4 GB VRAM, ~3
 
 ## Quick Start (Windows 10/11 x64)
 
-1. Eigenen Titel-Ordner bereithalten (Kopie der Xbox-Series-Version).
-2. ViceCry beziehen: `ViceCrySetup.exe` ausführen (empfohlen) **oder** die portable ZIP (`vicecry-win64.zip`) in einen eigenen Ordner entpacken. Das Setup installiert die **fertigen Programmdateien** — `vicecry.exe`, den Launcher `vicecry-launcher.exe`, kompilierte Shader-Ersetzungen und Lizenzen — nach `%LOCALAPPDATA%\ViceCry`, legt Desktop- und Startmenü-Shortcuts an und braucht weder Rust noch MSVC-Build-Tools (kein Administrator nötig).
-3. `vicecry-launcher.exe` starten → **Play** → Titel-Ordner wählen → unter **Runtimes** die empfohlenen Dateien laden (D3D12-Agility, DLSS, FSR, Streamline, FidelityFX, SDL3; das Launcher-Prüfsummen-Setup erledigt das automatisch).
-4. Unter **Setup** den empfohlenen Preset übernehmen (**Apply all recommended** enthält Pagefile- und HAGS-Checks), **ViceCry Boost** anwenden und **PC Tuning** aktivieren.
-5. Spielen. Im Spiel: **F1** Menü, **F3** Telemetrie, **F9** Auflösungs-Panel, **F10** Bild/Eingabe-Optionen.
+1. Keep your own title folder ready (a copy of the Xbox Series version).
+2. Get ViceCry: run `ViceCrySetup.exe` (recommended) **or** extract the portable ZIP (`vicecry-win64.zip`) into a folder of your own. The setup installs the **ready-made program files** — `vicecry.exe`, the launcher `vicecry-launcher.exe`, compiled shader replacements and licenses — into `%LOCALAPPDATA%\ViceCry`, creates desktop and Start-menu shortcuts, and needs neither Rust nor MSVC build tools (no administrator required).
+3. Start `vicecry-launcher.exe` → **Play** → choose the title folder → under **Runtimes** fetch the recommended files (D3D12 Agility, DLSS, FSR, Streamline, FidelityFX, SDL3; the launcher's checksummed downloader does this automatically).
+4. Under **System** apply the recommended preset (**Apply all recommended** includes pagefile and HAGS checks), apply **ViceCry Boost** and switch on **PC Tuning**.
+5. Play. In game: **F1** menu, **F3** telemetry, **F9** resolution panel, **F10** picture/input options.
 
-### Selbst bauen
+### Build it yourself
 
-Rust 1.98.1 (fixiert über `rust-toolchain.toml`), MSVC-Toolchain und DXC (Windows SDK oder `DXC`-Variable) nötig:
+You need Rust 1.98.1 (pinned via `rust-toolchain.toml`), the MSVC toolchain and DXC (Windows SDK or the `DXC` variable):
 To keep launcher settings beside the executable, create an empty file named `vicecry-portable.txt` next to `vicecry-launcher.exe` before first launch. Existing saves and settings stay where they are.
 
 New installations follow the Windows display language. Choose **Settings → Game & Paths → Launcher Language** to switch languages or return to **System Default**. This setting only changes the launcher. The game has its own text and subtitle setting.
@@ -68,9 +68,10 @@ Open PowerShell in the extracted folder. This example downloads the Direct3D run
 cargo build --release --locked -p vicecry
 ```
 
-Das Ergebnis ist `target\release\vicecry.exe`. Nur dieses EXE starten; `vicecry.exe preload --all` lädt Ressourcen einmalig vor. Der Launcher (`vicecry-launcher.exe`) wird über `launcher/` mit pnpm + Tauri gebaut.
+The result is `target\release\vicecry.exe`. Launch only that EXE; `vicecry.exe preload --all` warms the caches once up front. The launcher (`vicecry-launcher.exe`) builds from `launcher/` with pnpm + Tauri.
 
-### Installer + Release bauen
+### Installer + release build
+
 ### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
 
 On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
@@ -253,45 +254,45 @@ To package a clean checkout, run the release script. For a local test build with
 .\scripts\build-release.ps1
 ```
 
-baut vicecry.exe + Launcher (Fat-LTO, x86-64-v3), prüft Build-IDs, verpackt `vicecry-win64.zip` und erzeugt mit NSIS den **`ViceCrySetup.exe`** (Installationsziel `%LOCALAPPDATA%\ViceCry`, Weitergabe der Deinstallationsliste aus der ZIP-Prüfliste, SHA256SUMS.txt liegt bei).
+builds vicecry.exe + the launcher (thin LTO, x86-64-v3), verifies build IDs, packages `vicecry-win64.zip` and uses NSIS to produce the **`ViceCrySetup.exe`** installer (install target `%LOCALAPPDATA%\ViceCry`, the uninstall list is carried over from the ZIP manifest, `SHA256SUMS.txt` ships alongside).
 
 ## PC Tuning
 
-Im Launcher unter **Setup → PC Tuning** (Umschalter). Was es macht — alles rückkehrbar, protokolliert und einzeln abschaltbar:
+In the launcher under **System → PC Tuning** (a switch). What it does — everything revertible, logged and individually switchable:
 
-- **Windows-Leistungsschema**: wechselt auf „Überall während des Spielens" resp. „Bestleistung" (ein UAC-Prompt; beim Beenden des Spiels Rückkehr zum alten Schema).
-- **Spielmodus an / Game DVR aus**: keine Hintergrund-Aufnahmen, keine Game-Bar-Überlagerung.
-- **Hardware-beschleunigte GPU-Planung** prüfen/setzen (Neustart nötig).
-- **GPU-Präferenz „Hohe Leistung"** für `vicecry.exe` ( Zwei-GPU-Laptops: die 3050 Ti statt der iGPU ).
-- **Störende Prozesse anhalten**: Hintergrundprozesse, die der Nutzer vorher wählt (Standardliste: leer), werden während des Spiels per `NtSuspendProcess` pausiert und danach fortgesetzt. Sicherheitssoftware, Systemprozesse und der Launcher selbst sind fest ausgeschlossen und können nie gewählt werden.
-- **NVIDIA-Shader-Cache-Profil** und Treiber-Checks wie im PC-Setup.
+- **Windows power scheme**: switches to the high-performance scheme while playing (one UAC prompt; when the game exits, the previous scheme is restored).
+- **Game Mode on / Game DVR off**: no background recording, no Game Bar overlay.
+- **Hardware-accelerated GPU scheduling** check/set (restart required).
+- **GPU preference "High performance"** for `vicecry.exe` (on dual-GPU laptops this selects the 3050 Ti instead of the iGPU).
+- **Pause background programs**: background programs you pick beforehand (the shipped list is empty) are suspended via `NtSuspendProcess` while the game runs and resumed afterwards. Security software, system processes and the launcher itself are permanently excluded and can never be selected.
+- **NVIDIA shader cache profile** and driver checks like in PC Setup.
 
-Der Zustand wird vor jeder Änderung gesichert (Snapshot in `%LOCALAPPDATA%\ViceCry\pc-tuning.json`); **Restore** stellt alles zurück, auch bei Crash wird beim nächsten Launcher-Start aufgeräumt.
+State is saved before every change (snapshot in `%LOCALAPPDATA%\ViceCry\pc-tuning.json`); **Restore** puts everything back, and after a crash the next launcher start cleans up automatically.
 
-## Features für 15–20 FPS Durchschnitt, 30–40 FPS Spitze
+## Features for a 15–20 FPS average and 30–40 FPS peaks
 
-- **DLSS** (Super Resolution / DLAA, Frame Generation über den MFG-Unlocker auch auf RTX 20/30/40), **FSR** und **XeSS** als Upscaler und Frame-Generatoren; `upscaler_mode` von `native` bis `ultra performance`.
-- **ViceCry Boost**: Preset-Knopf, der Upscaler (DLSS `performance`), Frame Generation 2x, Frame-Limit 40, Reflex Boost, VRAM-Budget 2,75 GB und Above-Normal-Prozesspriorität in einem Schritt setzt — und zuvor gesetzte Qualitäts-Reduktionen (Texturen, Dichten, Draw-Distanz, LOD) auf die vollen Spiel-Defaults zurücksetzt. Die gesamte Spielqualität bleibt unangetastet.
-- **Live-FPS im Launcher**: die Konsole des Launchers zeigt den eingelaufenen FPS-Durchschnitt des laufenden Spiels, auch wenn der Konsole-Tab geschlossen ist (F9 im Spiel zeigt das Detail-Panel).
-- **F9-Panel** zeigt die tatsächliche Render-Auflösung; **F10 → Picture** passt Performance-Overlay-Größe, FOV und Effekte an.
-- **Ultrawide** (VI-Ultrawide von outcome) für 21:9/32:9, **Mods-Ordner**, **Erste-Person-FOV** (Titel 1.0.2.1), nativer Keyboard/Maus-Support, DualSense über SDL3.
-- **Preload**: `vicecry.exe preload --all` wärmt Shader- und Pipeline-Caches vor dem ersten Start.
+- **DLSS** (Super Resolution / DLAA, Frame Generation via the MFG-Unlocker also on RTX 20/30/40), **FSR** and **XeSS** as upscalers and frame generators; `upscaler_mode` from `native` to `ultra performance`.
+- **ViceCry Boost**: a one-click preset that sets the upscaler (DLSS `performance`), Frame Generation 2x, the 40 FPS limit, Reflex Boost, the 2.75 GB VRAM budget and Above-Normal process priority in one step — and restores any previously lowered quality settings (textures, densities, draw distance, LOD) to the game's own full-quality defaults. In-game quality stays untouched.
+- **Live FPS in the launcher**: the launcher console shows the running game's measured FPS average even while the Console tab is closed (F9 in game shows the detail panel).
+- The **F9 panel** shows the actual render resolution; **F10 → Picture** adjusts performance overlay size, FOV and effects.
+- **Ultrawide** (VI-Ultrawide by outcome) for 21:9/32:9, a **Mods folder**, **first-person FOV** (title 1.0.2.1), native keyboard/mouse support, DualSense via SDL3.
+- **Preload**: `vicecry.exe preload --all` warms the shader and pipeline caches before the first start.
 
-## Dokumentation
+## Documentation
 
-- ViceCry-Upstream-Doku (englisch): [README-ViceCry-UPSTREAM.md](README-ViceCry-UPSTREAM.md)
-- Versionsgeschichte inkl. aller Upstream-Änderungen: [CHANGELOG.md](CHANGELOG.md)
-- Linux-Vorschau: [linux/README.md](linux/README.md)
+- Version history including all inherited changes: [CHANGELOG.md](CHANGELOG.md)
+- Linux preview: [linux/README.md](linux/README.md)
+- Deep dives: [docs/](docs/) (CPU replay, GPU replay, frame warp, visual regression)
 
-## Lizenzen & Danksagung
+## Licenses & acknowledgements
 
-GPL-3.0-or-later. ViceCry dankt:
+GPL-3.0-or-later. ViceCry thanks:
 
-- **LarpCity** ([larpcity/larp](https://github.com/larpcity/larp)), **Darner**, **Community Enhanced larp** ([gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)) und **iPixzl** — unzählige portierte Korrekturen und Optimierungen
+- **LarpCity** ([larpcity/larp](https://github.com/larpcity/larp)), **Darner**, **Community Enhanced larp** ([gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)) and **iPixzl** — countless ported fixes and optimizations
 - **outcome** — [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide)
 - **dashdogy** — [Universal MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)
 - **AMD** — D3D12 Memory Allocator; **Eric Biggers** — libdeflate; **Xiph.Org** — Opus (`opus-pure`)
-- Allen im [ViceCry-CHANGELOG](CHANGELOG.md) genannten Beitragenden
+- Everyone credited in the [ViceCry changelog](CHANGELOG.md)
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
 - **[@frizzynero](https://github.com/nerofrizzy)** (GitHub nerofrizzy) contributed the ideas and implementation behind the shader cache write fallback and opt-in sun-shadow tile packing adapted from [Whiskey v0.1.1](https://github.com/nerofrizzy/Whiskey/releases/tag/v0.1.1).

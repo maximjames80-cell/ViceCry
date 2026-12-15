@@ -1,4 +1,6 @@
 export default {
+  "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "حركة للوحات والقوائم والإبرازات. أوقفها لأقصى ثبات أو على الأجهزة البطيئة.",
+  "Animations": "الحركات",
   "Apply FSR preset": "تطبيق إعداد FSR المسبق",
   "Check setup again after changing the runner or paths.": "افحص الإعداد مجدداً بعد تغيير طبقة التوافق أو المسارات.",
   "Check the runner in System before playing.": "افحص طبقة التوافق في النظام قبل اللعب.",
@@ -399,7 +401,6 @@ export default {
   "Browse": "استعراض",
   "Button Prompts": "تلميحات الأزرار",
   "Button prompts saved": "حُفظت تلميحات الأزرار",
-  "Buy me a Ko-fi": "ادعمني على Ko-fi",
   "CPU threads used for rendering. Choose 5 to 8.": "عدد خيوط المعالج المخصصة للرسم. اختر من 5 إلى 8.",
   "Cache": "ذاكرة التخزين المؤقت",
   "Cache directory: {0}": "مجلد التخزين المؤقت: {0}",
@@ -1113,7 +1114,6 @@ export default {
   "Sun screen-space shadows": "ظلال الشمس في مساحة الشاشة",
   "Sun shadow quality": "جودة ظلال الشمس",
   "Support VICECRY": "دعم VICECRY",
-  "Support VICECRY on Ko-fi": "دعم VICECRY على Ko-fi",
   "Surface": "لون السطح",
   "Surface Hover": "لون السطح عند تمرير المؤشر",
   "Swap Camera Shoulder": "تبديل جهة الكاميرا فوق الكتف",

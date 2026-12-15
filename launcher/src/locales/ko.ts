@@ -1,6 +1,8 @@
 // Full Korean (ko) launcher translations for VICECRY.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "패널, 메뉴 및 강조 표시의 움직임입니다. 최대 안정성을 위해 또는 느린 기기에서 끄세요.",
+  "Animations": "애니메이션",
   "Apply FSR preset": "FSR 프리셋 적용",
   "Check setup again after changing the runner or paths.": "호환성 계층이나 경로를 변경한 후 설정을 다시 확인하세요.",
   "Check the runner in System before playing.": "플레이하기 전에 시스템에서 호환성 계층을 확인하세요.",
@@ -409,7 +411,6 @@ export default {
   "Built-in MFG-Unlocker": "내장 MFG-Unlocker",
   "Button Prompts": "버튼 프롬프트",
   "Button prompts saved": "버튼 프롬프트 저장됨",
-  "Buy me a Ko-fi": "Ko-fi로 응원하기",
   "CPU threads used for rendering. Choose 5 to 8.": "렌더링에 사용할 CPU 스레드 수를 5~8개로 설정하세요.",
   "Cache": "캐시",
   "Cache directory: {0}": "캐시 폴더: {0}",
@@ -1274,7 +1275,6 @@ export default {
   "Sun screen-space shadows": "화면 공간 태양광 그림자",
   "Sun shadow quality": "태양광 그림자 품질",
   "Support VICECRY": "VICECRY 후원",
-  "Support VICECRY on Ko-fi": "Ko-fi에서 VICECRY 후원하기",
   "Surface": "표면",
   "Surface Hover": "표면 호버",
   "Swap Camera Shoulder": "카메라 어깨 전환",

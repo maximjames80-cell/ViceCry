@@ -23,7 +23,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
 import './system.css'
-import { renderBoostCard, renderPcTuning, refreshTuning, runTuningAction } from './pctuning'
+import { mountTuningCard, renderBoostCard, renderPcTuning, refreshTuning, resetTuningFetch, runTuningAction } from './pctuning'
 
 function renderRuntimeBadgeHtml(status: string): string {
   if (state.runtimeLoading) return tx('Checking…')
@@ -490,7 +490,7 @@ const systemPage: Page = {
     }
     wireComponentMenus()
     drawRuntimeProgress()
-    void refreshTuning()
+    mountTuningCard()
   },
 }
 
@@ -537,6 +537,7 @@ export {
   openRuntimeFolder,
   refreshPcChecks,
   refreshRuntimes,
+  resetTuningFetch,
   runRuntimeAction,
   runSetupAction,
   systemPage,

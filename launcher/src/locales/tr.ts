@@ -1,4 +1,6 @@
 export default {
+  "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "Paneller, menüler ve vurgular için hareket. En yüksek kararlılık için veya yavaş makinelerde kapatın.",
+  "Animations": "Animasyonlar",
   "Apply FSR preset": "FSR ön ayarını uygula",
   "Check setup again after changing the runner or paths.": "Uyumluluk katmanını veya yolları değiştirdikten sonra kurulumu yeniden kontrol edin.",
   "Check the runner in System before playing.": "Oynamadan önce Sistem sekmesinden uyumluluk katmanını kontrol edin.",
@@ -399,7 +401,6 @@ export default {
   "Browse": "Göz at",
   "Button Prompts": "Tuş ipuçları",
   "Button prompts saved": "Tuş ipuçları kaydedildi",
-  "Buy me a Ko-fi": "Ko-fi'den bana bir kahve ısmarla",
   "CPU threads used for rendering. Choose 5 to 8.": "Görüntü işleme için kullanılan CPU iş parçacığı sayısı. 5 ile 8 arasında bir değer seçin.",
   "Cache": "Önbellek",
   "Cache directory: {0}": "Önbellek klasörü: {0}",
@@ -1113,7 +1114,6 @@ export default {
   "Sun screen-space shadows": "Ekran alanında güneş gölgeleri",
   "Sun shadow quality": "Güneş gölgelerinin kalitesi",
   "Support VICECRY": "VICECRY'yı destekle",
-  "Support VICECRY on Ko-fi": "Ko-fi'de VICECRY'yı destekle",
   "Surface": "Yüzey",
   "Surface Hover": "Üzerine gelinen yüzey",
   "Swap Camera Shoulder": "Kamerayı diğer omza al",

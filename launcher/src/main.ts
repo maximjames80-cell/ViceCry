@@ -6,7 +6,7 @@ import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
 import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
-import { editShortcut, setWindowPreference } from './pages/settings-launcher-rows'
+import { editShortcut, setAnimationsPreference, setWindowPreference } from './pages/settings-launcher-rows'
 import {
   commitCapturedKey,
   domKeyToToken,
@@ -46,6 +46,7 @@ import {
 } from './pages/system'
 import {
   CORE_TOKEN_KEYS,
+  applyAnimationsPref,
   applyThemeToDocument,
   buildThemeForPreset,
   isValidHex,
@@ -212,6 +213,12 @@ function wireEvents(): void {
       setAutoScroll(target.checked)
     } else if (target.dataset.launcher === 'rememberWindowState' && target instanceof HTMLInputElement) {
       void setWindowPreference(target).then(() => {
+        if (state.tab !== 'Settings') return
+        if (state.changedOnly) drawSettingsTabContent()
+        else syncSettingsCounts()
+      })
+    } else if (target.dataset.launcher === 'animations' && target instanceof HTMLInputElement) {
+      void setAnimationsPreference(target).then(() => {
         if (state.tab !== 'Settings') return
         if (state.changedOnly) drawSettingsTabContent()
         else syncSettingsCounts()
@@ -475,6 +482,8 @@ async function main(): Promise<void> {
   state.boot = await invoke<Bootstrap>('bootstrap')
   state.config = state.boot.config.linux ? structuredClone(state.boot.config) : state.boot.config
   state.config.rememberWindowState ??= true
+  state.config.animations ??= true
+  applyAnimationsPref(state.config.animations)
   state.firstRunPending = state.boot.firstRun
   await setLanguage(state.config.language, state.boot.systemLanguage).catch(() => setLanguage('en', null))
   if (state.boot.platform?.importPath) {

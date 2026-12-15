@@ -135,6 +135,8 @@ export interface PlatformFacts {
 export interface Config {
   linux?: LinuxOptions
   rememberWindowState: boolean
+  /** Launcher UI animations; user switchable, defaults to on. */
+  animations?: boolean
   paths: Paths
   launch: LaunchOptions
   theme: Theme

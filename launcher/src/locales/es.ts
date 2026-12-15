@@ -1,4 +1,6 @@
 export default {
+  "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "Movimiento de paneles, menús y resaltes. Desactívalo para la máxima estabilidad o en equipos lentos.",
+  "Animations": "Animaciones",
   "Apply FSR preset": "Aplicar preajuste FSR",
   "Check setup again after changing the runner or paths.": "Comprueba la configuración de nuevo tras cambiar la capa de compatibilidad o las rutas.",
   "Check the runner in System before playing.": "Comprueba la capa de compatibilidad en Sistema antes de jugar.",
@@ -399,7 +401,6 @@ export default {
   "Browse": "Examinar",
   "Button Prompts": "Iconos de botones",
   "Button prompts saved": "Iconos de botones guardados",
-  "Buy me a Ko-fi": "Invítame a un café en Ko-fi",
   "CPU threads used for rendering. Choose 5 to 8.": "Hilos de CPU para el renderizado. Elige entre 5 y 8.",
   "Cache": "Caché",
   "Cache directory: {0}": "Carpeta de caché: {0}",
@@ -1113,7 +1114,6 @@ export default {
   "Sun screen-space shadows": "Sombras del sol en espacio de pantalla",
   "Sun shadow quality": "Calidad de las sombras del sol",
   "Support VICECRY": "Apoyar a VICECRY",
-  "Support VICECRY on Ko-fi": "Apoyar a VICECRY en Ko-fi",
   "Surface": "Superficie",
   "Surface Hover": "Superficie al pasar el cursor",
   "Swap Camera Shoulder": "Cambiar hombro de la cámara",

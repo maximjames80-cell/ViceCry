@@ -1,6 +1,8 @@
 // Traduction française du lanceur VICECRY.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "Mouvement des panneaux, menus et surlignages. Désactivez-le pour une stabilité maximale ou sur les machines lentes.",
+  "Animations": "Animations",
   "Apply FSR preset": "Appliquer le préréglage FSR",
   "Check setup again after changing the runner or paths.": "Vérifiez de nouveau la configuration après avoir changé la couche de compatibilité ou les chemins.",
   "Check the runner in System before playing.": "Vérifiez la couche de compatibilité dans Système avant de jouer.",
@@ -411,7 +413,6 @@ export default {
   "Built-in MFG-Unlocker v1.7.3 unlocks NVIDIA Streamline DLSS Frame Generation (2×–4×) + Reflex with far cleaner image quality than FSR Frame Gen.": "Le MFG-Unlocker v1.7.3 intégré déverrouille la génération d’images DLSS NVIDIA Streamline (×2 à ×4) et Reflex, avec une qualité d’image bien supérieure à celle de la génération d’images FSR.",
   "Button Prompts": "Icônes des boutons",
   "Button prompts saved": "Icônes des boutons enregistrées",
-  "Buy me a Ko-fi": "M’offrir un Ko-fi",
   "CPU threads used for rendering. Choose 5 to 8.": "Nombre de threads du processeur dédiés au rendu. Choisissez entre 5 et 8.",
   "Cache": "Cache",
   "Cache directory: {0}": "Dossier de cache : {0}",
@@ -1294,7 +1295,6 @@ export default {
   "Sun screen-space shadows": "Ombres du soleil en espace écran",
   "Sun shadow quality": "Qualité des ombres du soleil",
   "Support VICECRY": "Soutenir VICECRY",
-  "Support VICECRY on Ko-fi": "Soutenir VICECRY sur Ko-fi",
   "Surface": "Surface",
   "Surface Hover": "Surface (survol)",
   "Swap Camera Shoulder": "Changer d’épaule de la caméra",

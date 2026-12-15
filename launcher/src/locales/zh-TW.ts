@@ -1,6 +1,8 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "面板、選單與高亮的動態效果。為了最大穩定性或在較慢的裝置上可關閉。",
+  "Animations": "動態效果",
   "Apply FSR preset": "套用 FSR 預設",
   "Check setup again after changing the runner or paths.": "變更相容層或路徑後請重新檢查設定。",
   "Check the runner in System before playing.": "開始遊戲前請在「系統」中檢查相容層。",
@@ -415,7 +417,6 @@ export default {
   "Built-in MFG-Unlocker": "內建 MFG-Unlocker",
   "Button Prompts": "按鍵提示",
   "Button prompts saved": "已儲存按鍵提示設定",
-  "Buy me a Ko-fi": "贊助 Ko-fi",
   "CPU threads used for rendering. Choose 5 to 8.": "用於算繪的 CPU 執行緒數，可選 5 到 8 個。",
   "Cache": "快取",
   "Cache directory: {0}": "快取目錄：{0}",
@@ -1290,7 +1291,6 @@ export default {
   "Sun screen-space shadows": "螢幕空間日照陰影",
   "Sun shadow quality": "日照陰影品質",
   "Support VICECRY": "支持 VICECRY",
-  "Support VICECRY on Ko-fi": "在 Ko-fi 上支持 VICECRY",
   "Surface": "表面",
   "Surface Hover": "懸停表面",
   "Swap Camera Shoulder": "切換瞄準肩位",

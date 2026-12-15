@@ -1,6 +1,7 @@
 import { createDesktopShortcut, removeDesktopShortcut, type CreateShortcutResult, type RemoveShortcutResult } from '../api/launcherShell'
 import { flashSaved, setNotice } from '../feedback'
 import { t } from '../i18n'
+import { applyAnimationsPref } from '../palette'
 import { saveConfig } from '../persistence'
 import { el, tx } from '../render'
 import { state } from '../state'
@@ -8,11 +9,13 @@ import { renderSwitch } from '../ui'
 import { views } from '../views'
 
 let savingWindowState: boolean | undefined
+let savingAnimations: boolean | undefined
 let editingShortcut = false
 let shortcutError: typeof state.notice
 
 export function renderLauncherRows(): string {
   const checked = savingWindowState ?? state.config.rememberWindowState ?? true
+  const anims = savingAnimations ?? state.config.animations ?? true
   const disabled = editingShortcut ? ' disabled' : ''
   return `
     <div class="setting-row" data-row-key="rememberWindowState">
@@ -21,6 +24,15 @@ export function renderLauncherRows(): string {
       </div>
       <div class="setting-control-cell">
         ${renderSwitch('launcher', 'rememberWindowState', 'Remember window size and maximized state', checked, savingWindowState !== undefined)}
+      </div>
+    </div>
+    <div class="setting-row" data-row-key="animations">
+      <div class="setting-info">
+        <label class="setting-label" for="launcher-animations">${tx('Animations')}</label>
+        <p class="setting-desc">${tx('Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.')}</p>
+      </div>
+      <div class="setting-control-cell">
+        ${renderSwitch('launcher', 'animations', 'Animations', anims, savingAnimations !== undefined)}
       </div>
     </div>
     ${state.boot?.platform?.shortcut === false ? '' : `<div class="setting-row" data-row-key="desktopShortcut">
@@ -54,6 +66,31 @@ export async function setWindowPreference(input: HTMLInputElement, value = input
     const current = el<HTMLInputElement>('launcher-rememberWindowState')
     if (current) {
       current.checked = state.config.rememberWindowState ?? true
+      current.disabled = false
+      if (document.activeElement === document.body) current.focus({ preventScroll: true })
+    }
+  }
+}
+
+export async function setAnimationsPreference(input: HTMLInputElement, value = input.checked): Promise<void> {
+  if (state.updateInstalling || savingAnimations !== undefined) return
+  savingAnimations = value
+  input.disabled = true
+  applyAnimationsPref(value)
+  try {
+    await saveConfig(t('Animations'), { key: 'animations', value }, async () => {
+      const current = el<HTMLInputElement>('launcher-animations') ?? input
+      await setAnimationsPreference(current, value)
+      views.refreshSettingsViewPreservingFocus()
+    })
+    flashSaved(t('Saved'))
+  } catch {
+    applyAnimationsPref(state.config.animations ?? true)
+  } finally {
+    savingAnimations = undefined
+    const current = el<HTMLInputElement>('launcher-animations')
+    if (current) {
+      current.checked = state.config.animations ?? true
       current.disabled = false
       if (document.activeElement === document.body) current.focus({ preventScroll: true })
     }

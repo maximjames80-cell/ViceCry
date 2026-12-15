@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.6 - System page freeze fixed, animations switch, English-only docs
+
+### Launcher
+- **Fixed: one click could kill the whole launcher.** The System page mounts the ViceCry Boost / PC Tuning card on every render, and the card's own refresh re-rendered the pane when it finished. The two fed each other in a perpetual microtask chain that starved the WebView event loop: a moment after the page appeared, no button anywhere answered — no Apply ViceCry Boost, no tabs, nothing. The refresh now fetches once per entry into the System tab (re-entering the tab fetches again, re-renders never re-fetch) and only redraws when the fetched tuning state actually differs from what the page was drawn with; superseded responses are dropped. A behavioral regression test drives the mount/refresh loop in a VM and fails if it does not settle.
+- **Animations switch** (Settings → Game & Launcher). The launcher's UI motion (panels, menus, highlights, progress shimmer) can be turned off without touching the operating system's motion preference; the choice persists in the launcher config (new `animations` field, default on, old config files keep animations) and applies immediately. The switch is covered by the save-queue rollback tests and translated in all 12 shipped locales.
+- **Busy-area minimum FPS guard on 4 GB cards.** When the ViceCry Boost residency budget is active (≤ 4 GB cards), the launcher now also sets `VICECRY_HOST_RAM_FLOOR_MB=512`: below that floor of free system RAM the runtime skips new *optional* host copies, keeping Windows out of the pagefile in crowded scenes. Rendered quality is untouched — optional copies only, and the gate reopens automatically. It joins the existing ≤ 4 GB streaming set (adaptive mip limits, matched storage priority, upload-tail reuse, striped sweeps, warm siblings, pipeline preload cuts, early depth recovery) that stays off quality knobs entirely.
+
+### Docs
+- The README is English-only again (the intro, quick start, PC Tuning and FPS sections had drifted into German) and the stale upstream-README link is gone.
+
 ## 1.0.5 - launcher anti-freeze, full-quality Boost preset, above-normal game priority
 
 ### Launcher

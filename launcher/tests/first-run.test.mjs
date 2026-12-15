@@ -18,7 +18,7 @@ function fixture() {
   const calls = []
   const elements = {}
   const state = {
-    boot: { firstRun: true }, config: { paths, rememberWindowState: true }, tab: 'Play',
+    boot: { firstRun: true }, config: { paths, rememberWindowState: true, animations: false }, tab: 'Play',
     runtimeBusy: false, modsBusy: false, updateInstalling: false, starting: false,
     firstRunPending: true, setupBusy: null, setupResults: {}, setupChecks: [{ title: 'Driver', status: 'bad' }],
     calls, buttons, elements, pathsReady, pathFields, icons: { check: '✓', setup: '', folder: '', shaders: '' },
@@ -39,6 +39,7 @@ function fixture() {
       clearTimeout(timer) { if (state.timer === timer) state.timer = undefined },
     },
     invoke(cmd, args) { calls.push([cmd, args]) },
+    applyAnimationsPref() {},
   }
   script.runInNewContext(state)
   state.click = (onboard, attrs = {}) => state.runFirstRunAction({ dataset: { onboard, ...attrs } }, state.pick, state.prepare)
@@ -315,4 +316,31 @@ test('shortcut actions wait for pending settings, prevent double clicks and repo
   await s.editShortcut('remove', () => {})
   assert.equal(s.notice.text, 'Permission denied')
   assert.ok(s.buttons.every(b => !b.disabled))
+})
+
+test('animations switch saves through the same queue and survives a failed write', async () => {
+  const s = fixture()
+  s.config.animations = true
+  const input = s.elements['launcher-animations'] = { checked: false }
+  const snapshots = []
+  s.invoke = async (cmd, { config }) => {
+    assert.equal(cmd, 'save_config')
+    snapshots.push(config.animations)
+    if (snapshots.length === 1) throw 'Read-only'
+  }
+  const first = s.setAnimationsPreference(input)
+  assert.equal(input.disabled, true)
+  await Promise.all([first, s.saveConfig()])
+  // The failed write must not leak its off value into the queued plain save.
+  assert.deepEqual(snapshots, [false, true])
+  assert.equal(s.notice.text, 'Read-only')
+  s.config.rememberWindowState = false
+  input.checked = false
+  await s.setAnimationsPreference(input)
+  assert.equal(s.config.animations, false)
+  assert.doesNotMatch(s.renderLauncherRows(), / checked/)
+  s.config.animations = true
+  assert.match(s.renderLauncherRows(), /data-row-key="animations"[\s\S]*? checked/)
+  s.config.animations = undefined
+  assert.match(s.renderLauncherRows(), /data-row-key="animations"[\s\S]*? checked/)
 })

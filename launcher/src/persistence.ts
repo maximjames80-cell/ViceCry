@@ -22,7 +22,7 @@ function reportSaveFailure(error: unknown, retry?: () => Promise<void>): void {
   if (!hasStatus || !retry) setNotice(error, true)
 }
 
-type ConfigEdit = { key: 'cacheDir' | 'vicecryExe' | 'gameDir', value: string, gameFile?: string } | { key: 'linux', value: LinuxOptions } | { key: 'rememberWindowState', value: boolean }
+type ConfigEdit = { key: 'cacheDir' | 'vicecryExe' | 'gameDir', value: string, gameFile?: string } | { key: 'linux', value: LinuxOptions } | { key: 'rememberWindowState', value: boolean } | { key: 'animations', value: boolean }
 
 function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Promise<void>): Promise<void> {
   if (state.boot?.platform?.importPath) return Promise.reject(t('Review the previous settings before saving or playing.'))
@@ -38,7 +38,9 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
     snapshot.paths.gameDir = state.config.paths.gameDir
     if (state.config.linux) snapshot.linux = structuredClone(state.config.linux)
     snapshot.rememberWindowState = state.config.rememberWindowState
+    snapshot.animations = state.config.animations ?? true
     if (edit?.key === 'rememberWindowState') snapshot.rememberWindowState = edit.value
+    else if (edit?.key === 'animations') snapshot.animations = edit.value
     else if (edit?.key === 'linux') snapshot.linux = edit.value
     else if (edit) {
       snapshot.paths[edit.key] = edit.value
@@ -49,6 +51,7 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
     }
     await invoke<void>('save_config', { config: snapshot })
     if (edit?.key === 'rememberWindowState') state.config.rememberWindowState = edit.value
+    else if (edit?.key === 'animations') state.config.animations = edit.value
     else if (edit?.key === 'linux') state.config.linux = snapshot.linux
     else if (edit) {
       state.config.paths[edit.key] = edit.value

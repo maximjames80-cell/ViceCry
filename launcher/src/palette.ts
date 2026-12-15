@@ -250,6 +250,10 @@ export function contrastInkForHex(hex: string): string {
   return luminance > 0.54 ? '#0c0c0c' : '#ffffff'
 }
 
+export function applyAnimationsPref(on?: boolean): void {
+  document.documentElement.dataset.animations = (on ?? true) ? 'on' : 'off'
+}
+
 export function applyThemeToDocument(theme: Theme): void {
   const root = document.documentElement
   const active = detectActivePreset(theme)
