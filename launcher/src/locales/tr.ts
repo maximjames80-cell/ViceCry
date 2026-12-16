@@ -1238,6 +1238,7 @@ export default {
   "Volumetrics quality": "Hacimsel efekt kalitesi",
   "W/S gas and brake, Space for handbrake, boat jump or cinematic Auto Drive. In flight, W/S control throttle, Shift/Ctrl pitch, Q/E yaw and G landing gear. F5 toggles keyboard driving.": "W/S ile gaz ve fren, Space ile arabada el freni, teknede zıplama, sinematik modda otomatik sürüş. Hava araçlarında W/S gaz kolu, Shift/Ctrl burnu aşağı/yukarı, Q/E burnu çevirme, G iniş takımı. Oyun sırasında F5 ile kapatabilirsiniz.",
   "Wait for runtime installation to finish before updating.": "Güncellemeden önce bileşen kurulumunun tamamlanmasını bekleyin.",
+  "The update installer stopped responding. The launcher was unlocked; try the update again.": "Güncelleme yükleyicisi yanıt vermiyor. Başlatıcı kilidi açıldı; güncellemeyi yeniden deneyin.",
   "Walk backward or brake/reverse vehicles.": "Geri yürür, araçta fren yapar veya geri gider.",
   "Walk, run, or accelerate vehicles forward.": "İleri yürür, koşar veya araçta hızlanır.",
   "Warm editorial white": "Sıcak tonlu kâğıt beyazı",

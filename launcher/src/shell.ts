@@ -2,7 +2,7 @@ import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
 import { applyGraphicsPreset } from './graphics-presets'
 import { setPlayWhenDone } from './preparation'
-import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu } from './updates'
+import { checkForUpdates, dismissUpdate, drawUpdateUi, forceUnlockUpdate, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu } from './updates'
 import { icons, pathsReady } from './controls'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
 import { setLanguage, t } from './i18n'
@@ -184,22 +184,37 @@ function updateChrome(): void {
 function setPaletteOpen(next: boolean): void {
   state.paletteOpen = next
   const frame = el('app-frame')
-  if (frame) frame.inert = next
   const drawer = el('palette-drawer')
   const backdrop = el('drawer-backdrop')
   const trigger = el('palette-trigger')
-  if (drawer) {
-    drawer.classList.toggle('open', next)
-    drawer.setAttribute('aria-hidden', String(!next))
-  }
-  if (backdrop) backdrop.classList.toggle('open', next)
-  if (trigger) trigger.setAttribute('aria-expanded', String(next))
+  try {
+    // Visibility first, inert last: if drawing the drawer fails below, the
+    // frame must not be left inert behind a dialog that never became visible
+    // (the whole launcher then looked normal but answered no clicks at all).
+    if (drawer) {
+      drawer.classList.toggle('open', next)
+      drawer.setAttribute('aria-hidden', String(!next))
+    }
+    if (backdrop) backdrop.classList.toggle('open', next)
+    if (trigger) trigger.setAttribute('aria-expanded', String(next))
 
-  if (next) {
-    drawPaletteDrawer()
-    drawer?.querySelector<HTMLElement>('button, input')?.focus()
-  } else {
-    trigger?.focus()
+    if (next) {
+      drawPaletteDrawer()
+      drawer?.querySelector<HTMLElement>('button, input')?.focus()
+    } else {
+      trigger?.focus()
+    }
+  } catch (error) {
+    // A broken drawer content must never cost the player their launcher:
+    // close cleanly and keep the error visible in the notice area instead.
+    if (typeof console !== 'undefined') console.error('palette drawer failed to render', error)
+    state.paletteOpen = false
+    drawer?.classList.remove('open')
+    drawer?.setAttribute('aria-hidden', 'true')
+    backdrop?.classList.remove('open')
+    trigger?.setAttribute('aria-expanded', 'false')
+  } finally {
+    if (frame) frame.inert = state.paletteOpen
   }
 }
 
@@ -323,7 +338,27 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   scheduleColorSave()
 }
 
+// The documented "one click and the launcher is dead" freeze: an async
+// refresh finishing after a re-render can call renderPane again, whose
+// mounted hook starts the same refresh, spinning the event loop until
+// nothing on the page answers clicks. Any such loop hits this guard: more
+// than 40 full pane renders within one second is never a legitimate redraw.
+// The timestamps live on state (not in module bindings) and only bare VM
+// built-ins appear here (Date, typeof-guarded console): the test fixtures
+// extract this function into a sandbox without the shell's imports.
 function renderPane(): void {
+  const now = Date.now()
+  const times: number[] = Array.isArray(state.paneRenderTimes) ? state.paneRenderTimes : []
+  const recent = times.filter(at => now - at < 1000)
+  recent.push(now)
+  state.paneRenderTimes = recent
+  if (recent.length > 40) {
+    if (!state.paneRenderGuardSaid) {
+      state.paneRenderGuardSaid = true
+      if (typeof console !== 'undefined') console.error('renderPane redraw loop suppressed — a refresh chain was spinning the page')
+    }
+    return
+  }
   const canvas = el('canvas')
   const pane = el('pane')
   if (!canvas || !pane) return
@@ -332,10 +367,21 @@ function renderPane(): void {
   pane.setAttribute('aria-labelledby', 'tab-' + state.tab)
 
   const { page } = pages[state.tab]
-  const html = page.render()
+  let html: string
+  try {
+    html = page.render()
+  } catch (error) {
+    // A page that cannot render must not take the click handler down with it.
+    if (typeof console !== 'undefined') console.error(`page "${state.tab}" failed to render`, error)
+    html = `<div class="empty-state">${esc('This page failed to draw. Switch pages or reopen the launcher.')}</div>`
+  }
   if (page.restoreFocus) replaceContent(pane, html)
   else pane.innerHTML = html
-  page.mounted?.()
+  try {
+    page.mounted?.()
+  } catch (error) {
+    if (typeof console !== 'undefined') console.error(`page "${state.tab}" failed to mount`, error)
+  }
 
   updateChrome()
 }
@@ -666,6 +712,73 @@ async function syncWindowMaxState(): Promise<void> {
   }
 }
 
+// Safety net against every known way the launcher once locked itself after a
+// click (the "one click and the launcher is dead" freeze): an orphaned
+// keybind capture swallowing all input, a stuck inert frame behind a closed
+// drawer, a busy flag whose await died with no reset. Each check is cheap
+// and only acts when its stuck state is provably out of line. Lives on the
+// shell and reads its anchors from state (not module bindings): the test
+// fixtures extract shell functions into a VM sandbox without imports.
+const WATCHDOG_MS = 3000
+
+function watchdogFlags(now: number): void {
+  const anchors = state.watchdogAnchors
+  const flags: [string, boolean, number, () => void][] = [
+    ['starting', state.starting, 120_000, () => { state.starting = false; updateChrome() }],
+    ['stopping', state.stopping, 45_000, () => { state.stopping = false; updateChrome() }],
+    // Progress events refresh the anchor below; a silent installer for eight
+    // minutes straight is one that stopped responding.
+    ['updateInstalling', state.updateInstalling, 8 * 60_000, () => {
+      forceUnlockUpdate()
+      setNotice(t('The update installer stopped responding. The launcher was unlocked; try the update again.'), true)
+    }],
+    ['setupBusy', !!state.setupBusy, 15 * 60_000, () => { state.setupBusy = null; updateChrome() }],
+    ['runtimeBusy', state.runtimeBusy, 15 * 60_000, () => { state.runtimeBusy = false; updateChrome() }],
+    ['modsBusy', state.modsBusy, 15 * 60_000, () => { state.modsBusy = false; updateChrome() }],
+  ]
+  for (const [key, active, limit, recover] of flags) {
+    if (!active) { delete anchors[key]; continue }
+    let since = anchors[key] ?? now
+    // Updater progress is the true liveness signal: each event pushes the
+    // deadline out again, so only genuine silence can fire the recovery.
+    if (key === 'updateInstalling' && state.updateProgressAt > since) since = state.updateProgressAt
+    if (now - since >= limit) {
+      delete anchors[key]
+      recover()
+    } else {
+      anchors[key] = since
+    }
+  }
+}
+
+function freezeWatchdog(): void {
+  const now = Date.now()
+  // 1. A keybind capture whose capture box is no longer on screen would
+  //    preventDefault every mousedown and key from its document listeners.
+  if (state.capturingBind && !document.querySelector('.kb-capture-box')) {
+    state.capturingBind = null
+    if (state.tab === 'Settings') drawSettingsTabContent()
+    else updateChrome()
+  }
+  // 2. The frame must never stay inert while no dialog owns it.
+  if (!state.paletteOpen && !state.updateInstalling) {
+    const frame = document.getElementById('app-frame')
+    if (frame?.inert) frame.inert = false
+  }
+  // 3. A palette marked open without its drawer visible (a failed draw once
+  //    left exactly this: normal-looking UI, zero responses).
+  if (state.paletteOpen && !document.getElementById('palette-drawer')?.classList.contains('open')) {
+    setPaletteOpen(false)
+  }
+  // 4. Regions inert from the update lock with no install running.
+  if (!state.updateInstalling) {
+    for (const region of document.querySelectorAll<HTMLElement>('.rail, .page-head, #pane, .actionbar, #palette-drawer')) {
+      if (region.inert) region.inert = false
+    }
+  }
+  watchdogFlags(now)
+}
+
 function mountShell(): void {
   state.tab = normalizeTab(state.tab)
   app.innerHTML = `
@@ -761,6 +874,11 @@ function mountShell(): void {
   app.onkeydown = event => {
     if ((event.target as Element).closest('#update-menu, #rail-update-btn, #update-banner, [data-action="previous-versions"]')) guardRepeat(event)
   }
+  startFreezeWatchdog()
+}
+
+function startFreezeWatchdog(): void {
+  window.setInterval(freezeWatchdog, WATCHDOG_MS)
 }
 
 async function changeLanguage(value: string): Promise<void> {
@@ -800,6 +918,7 @@ export {
   checkForUpdates,
   drawPaletteDrawer,
   drawUpdateUi,
+  forceUnlockUpdate,
   getTopbarSubtitle,
   launchProcess,
   mountShell,

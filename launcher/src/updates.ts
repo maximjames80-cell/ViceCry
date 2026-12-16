@@ -47,6 +47,8 @@ function updateMenu(): string {
 }
 
 function drawUpdateUi(): void {
+  // Every progress event refreshes the watchdog's installer liveness anchor.
+  if (state.updateProgress) state.updateProgressAt = Date.now()
   const close = document.querySelector<HTMLButtonElement>('[data-action="win-close"]')
   if (close) close.disabled = updateLocksClose()
   const info = state.updateInfo
@@ -307,4 +309,15 @@ async function installUpdate(version?: string): Promise<void> {
   }
 }
 
-export { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu }
+// Watchdog escape hatch: if the installer stops reporting progress entirely
+// (a stalled network is retried by the backend; this covers the rest), the
+// edit lock would otherwise keep every button dead until a restart.
+function forceUnlockUpdate(): void {
+  if (!state.updateInstalling) return
+  setUpdateEditingLocked(false)
+  state.updateProgress = undefined
+  drawUpdateUi()
+  views.updateChrome()
+}
+
+export { checkForUpdates, dismissUpdate, drawUpdateUi, forceUnlockUpdate, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu }

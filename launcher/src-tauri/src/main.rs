@@ -112,7 +112,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
     Ok(Bootstrap {
         platform: platform::capabilities(&state.base, &config),
         first_run: first_run && notice.is_none(),
-        app_version: updater::CURRENT_VERSION.to_owned(),
+        app_version: updater::display_version(&state.base),
         system_language: config::system_language(),
         config,
         config_path,
@@ -686,6 +686,9 @@ fn startup_failure(app: &AppHandle, error: anyhow::Error) {
 
 fn setup_launcher(app: &AppHandle) -> Result<()> {
     let base = platform::base_dir(&shortcut::launcher_path(app)?, || Ok(app.path().app_config_dir()?))?;
+    // The version stamp travels with the package; keep the data folder's copy
+    // current so the version the UI shows always matches what was downloaded.
+    updater::write_version_stamp(&base);
     app.manage(Launcher::new(base));
     instance::enter(app)?;
     if platform::UPDATES { updater::cleanup_old_launcher(); }

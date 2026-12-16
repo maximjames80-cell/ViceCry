@@ -1238,6 +1238,7 @@ export default {
   "Volumetrics quality": "Qualità degli effetti volumetrici",
   "W/S gas and brake, Space for handbrake, boat jump or cinematic Auto Drive. In flight, W/S control throttle, Shift/Ctrl pitch, Q/E yaw and G landing gear. F5 toggles keyboard driving.": "W/S per accelerare e frenare, Space per il freno a mano in auto, il salto in barca o la guida automatica in visuale cinematografica. In volo: W/S per la manetta, Shift/Ctrl per il beccheggio, Q/E per l’imbardata, G per il carrello. Premi F5 per disattivare i comandi in gioco.",
   "Wait for runtime installation to finish before updating.": "Attendi la fine dell’installazione dei runtime prima di aggiornare.",
+  "The update installer stopped responding. The launcher was unlocked; try the update again.": "Il programma di installazione dell'aggiornamento non risponde. Il launcher è stato sbloccato; riprova l'aggiornamento.",
   "Walk backward or brake/reverse vehicles.": "Cammina all’indietro, frena o fai retromarcia con un veicolo.",
   "Walk, run, or accelerate vehicles forward.": "Cammina, corri in avanti o accelera con un veicolo.",
   "Warm editorial white": "Bianco carta caldo",

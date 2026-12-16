@@ -1,0 +1,265 @@
+/* ============================================================================
+ * VICECRY Launcher — Motion Layer
+ * Professional micro-interactions: page entrances, staggered cards, button
+ * lift, rail indicator slide, titlebar accent shimmer. Everything here runs
+ * on transform/opacity only (no layout thrash), stays under 320 ms, and is
+ * fully switched off by the user's animation preference
+ * (html[data-animations='off'] kills every transition/animation in style.css)
+ * and by prefers-reduced-motion.
+ * ============================================================================ */
+
+/* --------------------------------------------------------------------------
+ * Page entrance: the pane fades and rises on every full page render
+ * (tab switches and data-driven re-renders), 200 ms, once.
+ * -------------------------------------------------------------------------- */
+@keyframes vicecry-page-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+#pane > * {
+  animation: vicecry-page-in 200ms var(--ease) both;
+}
+
+/* Staggered entrance for sections and cards, capped so a long page never
+ * feels like it is queueing: the delay saturates at the fifth child. */
+@keyframes vicecry-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+#pane > * > section,
+#pane > * > .card,
+#pane > * > .runtimes-header-bar,
+#pane > * > .quick-card {
+  animation: vicecry-rise 260ms var(--ease) backwards;
+}
+
+#pane > * > :nth-child(1) { animation-delay: 0ms; }
+#pane > * > :nth-child(2) { animation-delay: 40ms; }
+#pane > * > :nth-child(3) { animation-delay: 80ms; }
+#pane > * > :nth-child(4) { animation-delay: 110ms; }
+#pane > * > :nth-child(n + 5) { animation-delay: 140ms; }
+
+/* --------------------------------------------------------------------------
+ * Rail navigation: the active tab gains a sliding accent marker and the
+ * whole row eases forward; hover states keep a gentle left-edge hint.
+ * -------------------------------------------------------------------------- */
+.nav-item {
+  position: relative;
+  transition: transform 160ms var(--ease), background 160ms var(--ease), color 160ms var(--ease);
+}
+
+.nav-item:active {
+  transform: scale(0.985);
+}
+
+.nav-item[aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  top: 18%;
+  bottom: 18%;
+  width: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  animation: vicecry-marker-in 220ms var(--ease) both;
+}
+
+@keyframes vicecry-marker-in {
+  from { transform: scaleY(0.2); opacity: 0; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+
+.nav-item .nav-label,
+.nav-item .nav-meta {
+  transition: opacity 160ms var(--ease);
+}
+
+.nav-item:hover .nav-label {
+  opacity: 1;
+}
+
+/* --------------------------------------------------------------------------
+ * Buttons: lift on hover, press down on click. Transform only, so nothing
+ * around a button ever reflows.
+ * -------------------------------------------------------------------------- */
+.btn,
+.win-btn,
+.nav-item,
+.rail-link,
+.kb-pill-key {
+  will-change: transform;
+}
+
+.btn:not(:disabled):hover,
+.win-btn:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.btn:not(:disabled):active,
+.win-btn:not(:disabled):active {
+  transform: translateY(0) scale(0.97);
+  transition-duration: 60ms;
+}
+
+.btn.primary:not(:disabled) {
+  box-shadow: 0 1px 6px color-mix(in srgb, var(--accent) 26%, transparent);
+  transition: transform 150ms var(--ease), box-shadow 150ms var(--ease), filter 150ms var(--ease);
+}
+
+.btn.primary:not(:disabled):hover {
+  box-shadow: 0 3px 14px color-mix(in srgb, var(--accent) 36%, transparent);
+  filter: brightness(1.06);
+}
+
+.btn.primary:not(:disabled):active {
+  box-shadow: 0 1px 5px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+/* Cards answer the pointer with a quiet elevation instead of a border jump. */
+.card,
+.quick-card,
+.runtimes-header-bar,
+.setting-group,
+.save-card {
+  transition: border-color 180ms var(--ease), box-shadow 180ms var(--ease);
+}
+
+.card:hover,
+.quick-card:hover,
+.save-card:hover {
+  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.16);
+}
+
+/* --------------------------------------------------------------------------
+ * Titlebar: a thin accent shimmer along the top edge of the window, the
+ * launcher's signature line. Slow, subtle, GPU-cheap.
+ * -------------------------------------------------------------------------- */
+@keyframes vicecry-sheen {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+.titlebar {
+  position: relative;
+}
+
+.titlebar::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(
+    100deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 55%, transparent) 18%,
+    color-mix(in srgb, var(--accent) 16%, transparent) 40%,
+    color-mix(in srgb, var(--accent) 55%, transparent) 62%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: vicecry-sheen 9s linear infinite;
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+/* The update-available pill breathes, so an update is noticed in passing. */
+.rail-update-btn.has-update {
+  animation: vicecry-breathe 3.2s ease-in-out infinite;
+}
+
+@keyframes vicecry-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent); }
+}
+
+/* --------------------------------------------------------------------------
+ * Live status dot and readiness pills: a soft pulse carries "alive" without
+ * movement that would distract next to the numbers.
+ * -------------------------------------------------------------------------- */
+.dot.live {
+  animation: vicecry-pulse 2s ease-in-out infinite;
+}
+
+@keyframes vicecry-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* --------------------------------------------------------------------------
+ * Dialogs and drawers: dialogs scale in softly; the palette drawer keeps its
+ * existing slide but gains a shadow fade.
+ * -------------------------------------------------------------------------- */
+dialog[open] {
+  animation: vicecry-dialog-in 180ms var(--ease) both;
+}
+
+@keyframes vicecry-dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.drawer-backdrop.open {
+  animation: vicecry-fade 200ms var(--ease) both;
+}
+
+@keyframes vicecry-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* --------------------------------------------------------------------------
+ * Notice: slides in from the top of the pane instead of popping.
+ * -------------------------------------------------------------------------- */
+#notice:not([hidden]) {
+  animation: vicecry-notice-in 220ms var(--ease) both;
+}
+
+@keyframes vicecry-notice-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* --------------------------------------------------------------------------
+ * Actionbar: the primary control glows softly while the game is launching.
+ * -------------------------------------------------------------------------- */
+.actionbar .btn.primary:not(:disabled) {
+  animation: vicecry-ready 2.6s ease-in-out infinite;
+}
+
+@keyframes vicecry-ready {
+  0%, 100% { box-shadow: 0 1px 6px color-mix(in srgb, var(--accent) 22%, transparent); }
+  50% { box-shadow: 0 2px 18px color-mix(in srgb, var(--accent) 40%, transparent); }
+}
+
+/* --------------------------------------------------------------------------
+ * Focus visibility: every keyboard entry point shows a clean accent ring.
+ * -------------------------------------------------------------------------- */
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  outline-offset: 1px;
+}
+
+/* Progress fills ease instead of stepping. */
+.update-banner-fill,
+.progress-track > *,
+.runtime-progress-fill,
+#shader-progress-fill {
+  transition: width 320ms var(--ease), opacity 200ms var(--ease);
+}
+
+/* --------------------------------------------------------------------------
+ * Reduced motion: the OS preference also silences this layer entirely.
+ * (style.css already neutralizes durations globally under the media query;
+ * the infinite loops below would still run, so stop them explicitly.)
+ * -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .titlebar::after,
+  .rail-update-btn.has-update,
+  .dot.live,
+  .actionbar .btn.primary:not(:disabled) {
+    animation: none !important;
+  }
+}

@@ -22,9 +22,15 @@ export { resetActiveSettingsTab, resetSetting } from './settings/defaults'
 
 // A binding save can enqueue a config save when it creates bindings.ini.
 // Include edits made while waiting, and stop launch/update if a write fails.
+// The pass cap keeps a continuously re-armed debounce (a slider still being
+// dragged, a refresh racing a Play click) from spinning this loop forever:
+// launchProcess awaits this with state.starting held, so an unbounded loop
+// once left the whole launcher with every button dead. The cap is an inline
+// literal on purpose: the test fixtures extract this function into a VM
+// sandbox without this module's bindings.
 async function flushPendingWrites(): Promise<void> {
   const previousFailure = state.lastSaveFailure
-  while (true) {
+  for (let pass = 0; ; pass++) {
     if (state.colorSaveTimer !== undefined) {
       window.clearTimeout(state.colorSaveTimer)
       state.colorSaveTimer = undefined
@@ -34,6 +40,7 @@ async function flushPendingWrites(): Promise<void> {
     void flushSettingWrites()
     const pending = [state.configQueue, state.settingsQueue, state.bindingsQueue]
     await Promise.all(pending)
+    if (pass >= 120) break
     if (pending[0] === state.configQueue && pending[1] === state.settingsQueue && pending[2] === state.bindingsQueue &&
         state.colorSaveTimer === undefined && state.bindingsSaveTimer === undefined && state.settingFlushTimer === undefined) break
   }

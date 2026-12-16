@@ -97,6 +97,7 @@ import './mods.css'
 import './theme.css'
 import './style.css'
 import './shell.css'
+import './motion.css'
 
 function wireEvents(): void {
   app.addEventListener('click', async event => {
@@ -505,6 +506,9 @@ async function main(): Promise<void> {
     }),
     listen<UpdateProgress>('update-progress', ({ payload }) => {
       state.updateProgress = payload
+      // Each progress event pushes the watchdog's stall deadline for the
+      // installer out again; only true silence lets it fire.
+      state.updateProgressAt = Date.now()
       drawUpdateUi()
     }),
   ])

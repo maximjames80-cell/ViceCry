@@ -1428,6 +1428,7 @@ export default {
   "Volumetrics quality": "体积效果质量",
   "W/S gas and brake, Space for handbrake, boat jump or cinematic Auto Drive. In flight, W/S control throttle, Shift/Ctrl pitch, Q/E yaw and G landing gear. F5 toggles keyboard driving.": "W/S 加速或刹车，空格用于汽车手刹、船只跃起或电影视角自动驾驶。飞行器：W/S 控制油门，Shift/Ctrl 控制俯仰，Q/E 控制偏航，G 收放起落架。可按 F5 即时关闭。",
   "Wait for runtime installation to finish before updating.": "请等待运行库安装完成，再更新启动器。",
+  "The update installer stopped responding. The launcher was unlocked; try the update again.": "更新安装程序已停止响应。启动器已解锁，请重试更新。",
   "Walk backward or brake/reverse vehicles.": "步行后退，或驾驶载具刹车及倒车。",
   "Walk, run, or accelerate vehicles forward.": "步行、奔跑或驾驶载具向前加速。",
   "Warm editorial white": "暖调纸白色",

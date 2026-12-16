@@ -124,6 +124,15 @@ class LauncherState {
   savesExtra: string | null = null
   saveSourcesRequest = 0
   saveSourcesNotice: LauncherState['notice']
+  // renderPane's redraw-loop guard (see shell.ts). Plain fields so the VM
+  // test fixtures, which extract the functions without module bindings, see
+  // exactly the same state the running launcher does.
+  paneRenderTimes: number[] = []
+  paneRenderGuardSaid = false
+  // The shell freeze watchdog: when each persistent busy flag was first seen
+  // (0: not active now), and when the updater last reported progress.
+  watchdogAnchors: Record<string, number> = {}
+  updateProgressAt = 0
 }
 
 const state = new LauncherState()

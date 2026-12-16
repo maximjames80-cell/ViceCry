@@ -1443,6 +1443,7 @@ export default {
   "Volumetrics quality": "볼류메트릭 효과 품질",
   "W/S gas and brake, Space for handbrake, boat jump or cinematic Auto Drive. In flight, W/S control throttle, Shift/Ctrl pitch, Q/E yaw and G landing gear. F5 toggles keyboard driving.": "W/S 가속·브레이크, Space 사이드 브레이크(차량)·점프(보트)·자동 주행(시네마틱). 항공기: W/S 스로틀, Shift/Ctrl 피치, Q/E 방향타, G 랜딩 기어. F5로 실시간 전환합니다.",
   "Wait for runtime installation to finish before updating.": "런타임 설치가 완료된 후 업데이트를 진행하세요.",
+  "The update installer stopped responding. The launcher was unlocked; try the update again.": "업데이트 설치 프로그램이 응답하지 않습니다. 런처가 잠금 해제되었습니다. 업데이트를 다시 시도하세요.",
   "Walk backward or brake/reverse vehicles.": "뒤로 걷거나 차량 브레이크·후진을 합니다.",
   "Walk, run, or accelerate vehicles forward.": "앞으로 걷기·달리기 또는 차량 가속을 합니다.",
   "Warm editorial white": "따뜻한 에디토리얼 화이트",

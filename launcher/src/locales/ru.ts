@@ -1481,6 +1481,7 @@ export default {
   "Volumetrics quality": "Качество объёмных эффектов",
   "W/S gas and brake, Space for handbrake, boat jump or cinematic Auto Drive. In flight, W/S control throttle, Shift/Ctrl pitch, Q/E yaw and G landing gear. F5 toggles keyboard driving.": "W/S — газ и тормоз. Пробел — ручник, прыжок лодки или автопилот в кинорежиме. В воздухе: W/S — тяга, Shift/Ctrl — тангаж, Q/E — поворот, G — шасси. Нажмите F5 в игре для отключения.",
   "Wait for runtime installation to finish before updating.": "Дождитесь окончания установки компонентов перед обновлением.",
+  "The update installer stopped responding. The launcher was unlocked; try the update again.": "Установщик обновления перестал отвечать. Лаунчер разблокирован; повторите обновление.",
   "Walk backward or brake/reverse vehicles.": "Движение назад, торможение или задний ход.",
   "Walk, run, or accelerate vehicles forward.": "Ходьба, бег или ускорение транспорта.",
   "Warm editorial white": "Тёплый белый",

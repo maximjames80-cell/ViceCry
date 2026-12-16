@@ -1238,6 +1238,7 @@ export default {
   "Volumetrics quality": "جودة التأثيرات الحجمية",
   "W/S gas and brake, Space for handbrake, boat jump or cinematic Auto Drive. In flight, W/S control throttle, Shift/Ctrl pitch, Q/E yaw and G landing gear. F5 toggles keyboard driving.": "استخدم W/S للتسارع والفرملة، وSpace لفرامل اليد في السيارات أو القفز بالقوارب أو القيادة التلقائية في الوضع السينمائي. في الطائرات: W/S لدواسة الوقود، وShift/Ctrl لخفض المقدمة ورفعها، وQ/E لتوجيه المقدمة، وG لعجلات الهبوط. اضغط F5 للتعطيل أثناء اللعب.",
   "Wait for runtime installation to finish before updating.": "انتظر حتى يكتمل تثبيت مكونات التشغيل قبل التحديث.",
+  "The update installer stopped responding. The launcher was unlocked; try the update again.": "توقف مثبّت التحديث عن الاستجابة. تم فتح قفل المشغّل؛ حاول التحديث مرة أخرى.",
   "Walk backward or brake/reverse vehicles.": "المشي للخلف أو الفرملة أو الرجوع بالمركبة.",
   "Walk, run, or accelerate vehicles forward.": "المشي أو الجري أو التسارع بالمركبة إلى الأمام.",
   "Warm editorial white": "أبيض دافئ كلون الورق",

@@ -52,6 +52,8 @@ To watch the opening videos, turn off **Settings → Game & Paths → Skip Intro
 
 **Go back to an older version** in **Settings → Game & Paths → Previous versions**. Select an eligible stable release from v0.4.15 onward, then confirm **Install and restart**. This changes the VICECRY launcher and runtime together. Game files, saves and caches stay in place. Older launchers may ignore newer settings, so keep a copy of custom settings and shaders. Use **Check updates** to return to the latest release.
 
+**Updates come straight from this repository's releases.** The launcher checks `https://github.com/maximjames80-cell/ViceCry/releases` (a mirror on `git.gtahub.st` is used when GitHub cannot be reached), compares the latest published `vicecry-win64.zip` with the installed one, verifies the download against the release's `SHA256SUMS.txt`, and installs launcher and runtime together before restarting. The version shown in the launcher always comes from the release's `version.json` stamp that ships beside the executables — the version you see is the version you downloaded, including right after an in-place update.
+
 ### First-person camera
 
 First-person FOV requires the supported 1.0.2.1 game executable. Open **Settings → Graphics → First-person FOV** or use **F10 → Picture** in the game. Select **Default** to keep the original camera, or choose 70° to 120°. The number is the base horizontal angle on a 16:9 screen. Zoom and camera effects can change the visible angle. **F7** switches camera mode on supported builds.
@@ -97,6 +99,8 @@ Choose **Performance overlay size** in **Graphics** or **F10 → Picture** to re
 **XeSS frame generation** — Install **Intel XeSS** under **Runtimes**, set **Frame generation** to **2x**, then select **XeSS** as the **Frame generator** on NVIDIA or AMD. Restart the game. You can keep DLSS as your upscaler. This selects Intel’s swap chain and skips MFG Unlocker. It does not load a separate XeSS engine from an external SM86 pack.
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
+
+**Frame-generation input-delay budget**: every generated picture repeats the title's last completed frame, so at a slow internal frame rate a high multiplier puts the pad seconds behind the picture (a title at 100 ms per frame with three generated frames shows a one-second-old image). ViceCry holds the generated count so no generated picture shows the title's frame older than ~100 ms: the multiplier you choose stays the ceiling, a fast internal frame rate never lowers it, and the run log notes when the budget reduces the count. Rendered quality is untouched.
 
 ### PC Setup
 

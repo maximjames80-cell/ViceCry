@@ -73,6 +73,102 @@ pub const ASSET_NAME: &str = "vicecry-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The release stamp shipped in the package (`version.json`, beside the
+/// executables). The launcher prefers it over the version it was compiled
+/// with, so the version the UI shows always matches the release the player
+/// actually downloaded — including after the updater replaces the launcher
+/// from a release whose stamp was written by its own packaging step.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VersionStamp {
+    pub version: String,
+    #[serde(default)]
+    pub build_id: String,
+    #[serde(default)]
+    pub channel: String,
+}
+
+impl Default for VersionStamp {
+    fn default() -> Self {
+        Self {
+            version: CURRENT_VERSION.to_owned(),
+            build_id: String::new(),
+            channel: "stable".to_owned(),
+        }
+    }
+}
+
+const STAMP_NAME: &str = "version.json";
+
+/// Reads the downloaded release's stamp: beside the running launcher first,
+/// then the data folder. A malformed or stale file is ignored, so a hand-
+/// edited or truncated stamp can never show a wrong version.
+pub(crate) fn read_version_stamp(base: &Path) -> Option<VersionStamp> {
+    let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let candidates = exe_dir
+        .map(|dir| dir.join(STAMP_NAME))
+        .into_iter()
+        .chain(std::iter::once(base.join(STAMP_NAME)));
+    for path in candidates {
+        if let Ok(raw) = fs::read(&path)
+            && let Ok(stamp) = serde_json::from_slice::<VersionStamp>(&raw)
+            && is_plausible_version(&stamp.version)
+        {
+            return Some(stamp);
+        }
+    }
+    None
+}
+
+/// The version the UI shows: the downloaded release's stamp when there is
+/// one, else the version this launcher was built as.
+pub(crate) fn display_version(base: &Path) -> String {
+    read_version_stamp(base).map(|stamp| stamp.version).unwrap_or_else(|| CURRENT_VERSION.to_owned())
+}
+
+/// Writes the stamp into the data folder when it differs, so an install that
+/// does not carry one still reports the running version. A stamp read from a
+/// package always wins over the compiled version when it is newer.
+pub(crate) fn write_version_stamp(base: &Path) {
+    let read = read_version_stamp(base);
+    let compiled = parse_semver(CURRENT_VERSION);
+    let stamped = read.as_ref().and_then(|s| parse_semver(&s.version));
+    let keep = match (stamped, compiled) {
+        (Some(stamped), Some(compiled)) if stamped >= compiled => true,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    let version = if keep {
+        read.as_ref().map(|s| s.version.clone()).unwrap_or_else(|| CURRENT_VERSION.to_owned())
+    } else {
+        CURRENT_VERSION.to_owned()
+    };
+    let body = match serde_json::to_string_pretty(&VersionStamp {
+        build_id: read.as_ref().map(|s| s.build_id.clone()).unwrap_or_default(),
+        channel: read
+            .as_ref()
+            .map(|s| s.channel.clone())
+            .unwrap_or_else(|| "stable".to_owned()),
+        version,
+    }) {
+        Ok(body) => body,
+        Err(_) => return,
+    };
+    let path = base.join(STAMP_NAME);
+    if fs::read(&path).is_ok_and(|existing| existing == body.as_bytes()) {
+        return;
+    }
+    let _ = fs::write(&path, body);
+}
+
+/// Only accept shapes a release could have written: `v`-prefixed or bare
+/// dotted numbers, at most 32 characters.
+fn is_plausible_version(version: &str) -> bool {
+    let bare = version.strip_prefix('v').unwrap_or(version);
+    !version.is_empty()
+        && version.len() <= 32
+        && bare.split('.').all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+}
+
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
 
@@ -470,7 +566,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     match (first, second) {
         (
             "vicecry.exe" | "larp.exe" | "vicecry-launcher.exe" | "LICENSE" | "README.md"
-            | "CHANGELOG.md",
+            | "CHANGELOG.md" | "version.json",
             None,
         ) => Some(clean),
         ("linux", Some(file))

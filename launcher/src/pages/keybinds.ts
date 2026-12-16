@@ -158,6 +158,12 @@ function applyBindings(payload: BindingsPayload): void {
   state.bindingsState = payload.bindings ?? undefined
   state.bindingsSource = payload.source
   state.bindingsError = payload.error ?? undefined
+  // A reload replaces the row the capture box lives in. Leaving
+  // state.capturingBind set orphaned the capture mode with its Cancel button
+  // gone: every mousedown and key was then swallowed until a restart (the
+  // "one click and the launcher is dead" freeze), because the mousedown
+  // capture handlers preventDefault everything while it is set.
+  state.capturingBind = null
 }
 
 async function refreshBindings(notify = false): Promise<void> {
@@ -168,6 +174,9 @@ async function refreshBindings(notify = false): Promise<void> {
   const revision = ++state.bindingsRevision
   state.bindingsLoading = true
   state.bindingsError = undefined
+  // The load may redraw this page into its loading state; a running capture
+  // would lose its Cancel button, so end it before that can happen.
+  state.capturingBind = null
   try {
     const payload = await invoke<BindingsPayload>('load_bindings', bindingPaths())
     if (revision !== state.bindingsRevision) return

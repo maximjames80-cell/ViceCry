@@ -352,6 +352,49 @@ fn asked() -> u32 {
     ASKED.load(Relaxed)
 }
 
+/// How stale a generated picture may show the title's frame, in
+/// milliseconds. Every generated picture repeats the title's last completed
+/// frame until the title's next one arrives, so the age of what appears
+/// grows with the frame interval times the generated count: a title at
+/// 100 ms per frame with three generated frames puts the pad a second
+/// behind the picture. The multiplier asked for stays the ceiling; a fast
+/// title frame rate never lowers it.
+const GENERATED_AGE_BUDGET_MS: u32 = 100;
+
+/// The smoothed interval of the title's frames in whole milliseconds (0:
+/// nothing measured yet). Kept by the present path, read here.
+static TITLE_FRAME_MS: AtomicU32 = AtomicU32::new(0);
+
+/// The most generated frames the age budget allows. The integer division is
+/// the hysteresis: the smoothed interval has to drift a whole bucket before
+/// the count changes, and the smoothed interval itself (half of the last
+/// step and half the one before) already rejects single long frames.
+fn age_budget_cap() -> u32 {
+    let ms = TITLE_FRAME_MS.load(Relaxed);
+    if ms == 0 || ms <= GENERATED_AGE_BUDGET_MS {
+        return u32::MAX;
+    }
+    (GENERATED_AGE_BUDGET_MS / ms).clamp(1, 4)
+}
+
+/// Says once per level when the budget lowers what was asked for, so a run's
+/// log shows why the presented count differs from the setting.
+fn note_age_cap(generator: Generator, ask: u32, cap: u32) {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    if cap >= ask {
+        LAST.store(0, Relaxed);
+        return;
+    }
+    if LAST.swap(cap, Relaxed) != cap {
+        tracing::info!(
+            ms = TITLE_FRAME_MS.load(Relaxed),
+            "{} frame generation: holds {cap} generated frame(s) to each frame of the title (asked for {ask}); \
+             the title's frame interval would otherwise put the picture that far behind what the pad does",
+            generator.name()
+        );
+    }
+}
+
 /// The generator asked for, and the count asked for within what it offers.
 /// For XeSS, 0 (FSR's, which turns the layer's generation off): that is
 /// Intel's swap chain (`crate::xefg`), taken at startup, and the layer's
@@ -362,7 +405,12 @@ fn wanted() -> (Generator, u32) {
     }
     let generator = chosen();
     match OFFERED[generator.index()].get() {
-        Some(Ok(most)) if can(generator) => (generator, asked().min(most_now(generator, *most))),
+        Some(Ok(most)) if can(generator) => {
+            let ask = asked().min(most_now(generator, *most));
+            let cap = age_budget_cap();
+            note_age_cap(generator, ask, cap);
+            (generator, ask.min(cap))
+        }
         _ => (generator, 0),
     }
 }
@@ -1632,6 +1680,12 @@ pub(crate) fn present(
         // not double the next frame's steps.
         let step = p.step.clamp(Duration::from_millis(4), Duration::from_millis(100));
         p.interval = (p.interval + step) / 2;
+        // A separate average of the true interval (not the clamped one the
+        // pacing uses): the age budget has to see a 130 ms frame as one, or
+        // it would never lower the generated count for a slow title. Half
+        // and half again, so one long frame does not swing the budget.
+        let raw = (TITLE_FRAME_MS.load(Relaxed) as u64 + p.step.as_millis() as u64) / 2;
+        TITLE_FRAME_MS.store(raw.min(500) as u32, Relaxed);
     }
     let inputs = take_submitted();
     // Why this frame is presented as it is, if it is.
