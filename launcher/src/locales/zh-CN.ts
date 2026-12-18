@@ -1,5 +1,12 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "Interface sounds": "界面音效",
+  "Hover and click sounds in the launcher. Turn off for a silent launcher.": "悬停、点击和状态变化的音效。关闭后启动器保持安静。",
+  "Sound volume": "音量",
+  "How loud interface sounds play.": "启动器界面音效的音量。",
+  "Click to start": "点击开始",
+  "Vice Purple": "Vice Purple",
+  "Neon violet over midnight glass": "午夜玻璃上的霓虹紫",
   "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "面板、菜单和高亮的动态效果。为了最大稳定性或在较慢的设备上可关闭。",
   "Animations": "动画效果",
   "Apply FSR preset": "应用 FSR 预设",
@@ -632,6 +639,7 @@ export default {
   "Fallback right-stick deflection per pixel when Native Aim is off or in weapon wheel (default 0.135).": "关闭原生瞄准或打开武器轮盘时，鼠标每移动一像素映射到右摇杆的幅度（默认 0.135）。",
   "Feel resistance in the L2 and R2 triggers.": "按下 L2 和 R2 扳机时能感受到阻力。",
   "Fetching checksums for v{0}…": "正在获取 v{0} 的校验值…",
+  "v{0} ships no SHA256SUMS.txt — installing without checksum verification": "v{0} 未附带 SHA256SUMS.txt — 将在不校验校验和的情况下安装",
   "Fewer pedestrians can improve FPS in busy areas.": "减少行人数量可提高繁忙区域的帧率。",
   "Fewer vehicles can improve FPS in busy areas.": "减少车辆数量可提高繁忙区域的帧率。",
   "File conflict": "文件冲突",

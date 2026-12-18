@@ -770,8 +770,11 @@ test('Play: the first shader scan line is not shown as raw tool output', async (
 
 test('Updater: a failed download is not shown as a download in progress', async () => {
   // main.rs formats the context chain as "outer: cause" in its IPC reply.
-  const contexts = [...read('../src-tauri/src/updater.rs').matchAll(/\.context\("(Downloading [^"]+)"\)/g)].map(match => match[1])
-  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading vicecry-win64.zip'))
+  // The Setup installer and the portable ZIP are both release assets, so
+  // every "Downloading <asset>" context follows the same localized shape.
+  // (a `{}` placeholder means the progress line, not an error context).
+  const contexts = [...read('../src-tauri/src/updater.rs').matchAll(/"(Downloading [^"{}]+)"/g)].map(match => match[1])
+  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading vicecry-win64.zip') && contexts.includes('Downloading ViceCrySetup.exe'))
   const cause = 'error sending request for url (https://example.invalid/file)'
   for (const code of languages) {
     await setLanguage(code, null)

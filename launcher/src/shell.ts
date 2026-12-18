@@ -58,6 +58,7 @@ import {
   tx,
 } from './render'
 import { state } from './state'
+import { titlebarBrandHtml } from './titlebar'
 import { type ProcessKind, type Tab } from './types'
 import { esc } from './ui'
 import { connectViews, type Page } from './views'
@@ -784,6 +785,7 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
+        ${titlebarBrandHtml()}
         <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
           <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
@@ -874,11 +876,51 @@ function mountShell(): void {
   app.onkeydown = event => {
     if ((event.target as Element).closest('#update-menu, #rail-update-btn, #update-banner, [data-action="previous-versions"]')) guardRepeat(event)
   }
+  ensureAurora()
   startFreezeWatchdog()
+  installErrorSafetyNet()
 }
 
 function startFreezeWatchdog(): void {
   window.setInterval(freezeWatchdog, WATCHDOG_MS)
+}
+
+// Last-resort net for the "one click and the launcher is dead" class of bugs:
+// an uncaught error or rejection clears the UI-owned transient lockups
+// (stuck inert frame, stuck busy overlays, an orphaned palette) so every
+// button answers again. Backend-owned busy flags keep their own watchdogs.
+let errorNetInstalled = false
+
+function installErrorSafetyNet(): void {
+  if (errorNetInstalled) return
+  errorNetInstalled = true
+  const recover = (kind: string, error: unknown): void => {
+    try {
+      if (typeof console !== 'undefined') console.error(`launcher recovered from an unhandled ${kind}`, error)
+      state.starting = false
+      state.stopping = false
+      const frame = document.getElementById('app-frame')
+      if (frame) frame.inert = false
+      for (const region of document.querySelectorAll<HTMLElement>('.rail, .page-head, #pane, .actionbar, #palette-drawer')) {
+        region.inert = false
+      }
+      if (state.paletteOpen && !document.getElementById('palette-drawer')?.classList.contains('open')) setPaletteOpen(false)
+      updateChrome()
+    } catch {
+      // The recovery itself must never throw.
+    }
+  }
+  window.addEventListener('error', event => recover('error', event.error ?? event.message))
+  window.addEventListener('unhandledrejection', event => recover('rejection', event.reason))
+}
+
+function ensureAurora(): void {
+  if (document.getElementById('vice-aurora')) return
+  const aurora = document.createElement('div')
+  aurora.id = 'vice-aurora'
+  aurora.setAttribute('aria-hidden', 'true')
+  aurora.innerHTML = '<i class="vc-a"></i><i class="vc-b"></i><i class="vc-c"></i><i class="vc-d"></i>'
+  document.body.prepend(aurora)
 }
 
 async function changeLanguage(value: string): Promise<void> {

@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModList {
     pub folders: Vec<ModFolder>,

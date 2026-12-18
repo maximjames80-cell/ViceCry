@@ -1,6 +1,13 @@
 // Traduction française du lanceur VICECRY.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "Interface sounds": "Sons de l'interface",
+  "Hover and click sounds in the launcher. Turn off for a silent launcher.": "Effets sonores au survol, aux clics et aux changements d'état. Désactive-les pour un launcher silencieux.",
+  "Sound volume": "Volume des sons",
+  "How loud interface sounds play.": "Le volume des sons d'interface du launcher.",
+  "Click to start": "Cliquez pour démarrer",
+  "Vice Purple": "Vice Purple",
+  "Neon violet over midnight glass": "Violet néon sur verre de minuit",
   "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "Mouvement des panneaux, menus et surlignages. Désactivez-le pour une stabilité maximale ou sur les machines lentes.",
   "Animations": "Animations",
   "Apply FSR preset": "Appliquer le préréglage FSR",
@@ -669,6 +676,7 @@ export default {
   "Fallback right-stick deflection per pixel when Native Aim is off or in weapon wheel (default 0.135).": "Déviation du stick droit par pixel en secours quand la visée native est désactivée ou dans la roue d’armes (0,135 par défaut).",
   "Feel resistance in the L2 and R2 triggers.": "Ajoute de la résistance aux gâchettes L2 et R2.",
   "Fetching checksums for v{0}…": "Récupération des sommes de contrôle de la v{0}…",
+  "v{0} ships no SHA256SUMS.txt — installing without checksum verification": "v{0} n'inclut pas SHA256SUMS.txt — installation sans vérification de la somme de contrôle",
   "Fewer pedestrians can improve FPS in busy areas.": "Réduire le nombre de piétons peut améliorer les FPS dans les zones animées.",
   "Fewer vehicles can improve FPS in busy areas.": "Réduire le nombre de véhicules peut améliorer les FPS dans les zones animées.",
   "File not found": "Fichier introuvable",

@@ -70,6 +70,7 @@ impl Source {
     }
 }
 pub const ASSET_NAME: &str = "vicecry-win64.zip";
+pub const SETUP_NAME: &str = "ViceCrySetup.exe";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -197,7 +198,7 @@ pub struct UpdateProgress {
     pub total: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct GitHubRelease {
     tag_name: String,
     draft: bool,
@@ -210,7 +211,7 @@ struct GitHubRelease {
     assets: Vec<GitHubAsset>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct GitHubAsset {
     name: String,
     browser_download_url: String,
@@ -423,7 +424,25 @@ fn emit_progress(app: &AppHandle, stage: &str, message: impl Into<String>, bytes
     );
 }
 
-fn download_verified_zip(
+/// The file name a release asset URL ends with. Asset names in this project
+/// are plain ASCII, so no percent-decoding is needed.
+fn asset_file_name(url: &str) -> String {
+    url.rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Which asset the release metadata selected: the silent NSIS Setup or the
+/// portable ZIP.
+fn is_setup_asset(url: &str) -> bool {
+    asset_file_name(url).eq_ignore_ascii_case(SETUP_NAME)
+}
+
+fn download_verified(
     app: &AppHandle,
     client: &Client,
     info: &UpdateInfo,
@@ -432,40 +451,58 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing vicecry-win64.zip")?;
+        .with_context(|| format!("Release is missing {SETUP_NAME} and {ASSET_NAME}"))?;
+    let name = asset_file_name(asset_url);
+    ensure!(!name.is_empty(), "Release asset URL has no file name");
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
     );
 
-    let checksums_url = info
-        .checksums_url
-        .as_deref()
-        .context("Release is missing SHA256SUMS.txt — cannot verify update integrity")?;
-    ensure!(
-        allowed_update_url(checksums_url),
-        "Refusing checksums from an unknown host"
-    );
-
-    emit_progress(
-        app,
-        "checking",
-        format!("Fetching checksums for v{}…", info.latest_version),
-        0,
-        info.asset_size,
-    );
-    let sums_resp = client
-        .get(checksums_url)
-        .send()
-        .context("Downloading SHA256SUMS.txt")?;
-    ensure!(
-        sums_resp.status().is_success(),
-        "SHA256SUMS.txt download returned HTTP {}",
-        sums_resp.status()
-    );
-    let sums_text = history::response_text(sums_resp, 64 * 1024).context("Reading SHA256SUMS.txt")?;
-    let expected_hash = parse_checksum(&sums_text, ASSET_NAME)
-        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {ASSET_NAME}"))?;
+    // SHA-256 verification runs when the release ships SHA256SUMS.txt. A
+    // release without checksums is still installable, but only after the
+    // progress stream says so, so the choice is never silent.
+    let expected_hash = match info.checksums_url.as_deref() {
+        Some(checksums_url) => {
+            ensure!(
+                allowed_update_url(checksums_url),
+                "Refusing checksums from an unknown host"
+            );
+            emit_progress(
+                app,
+                "checking",
+                format!("Fetching checksums for v{}…", info.latest_version),
+                0,
+                info.asset_size,
+            );
+            let sums_resp = client
+                .get(checksums_url)
+                .send()
+                .context("Downloading SHA256SUMS.txt")?;
+            ensure!(
+                sums_resp.status().is_success(),
+                "SHA256SUMS.txt download returned HTTP {}",
+                sums_resp.status()
+            );
+            let sums_text =
+                history::response_text(sums_resp, 64 * 1024).context("Reading SHA256SUMS.txt")?;
+            Some(
+                parse_checksum(&sums_text, &name).with_context(|| {
+                    format!("SHA256SUMS.txt did not contain a SHA-256 entry for {name}")
+                })?,
+            )
+        }
+        None => {
+            emit_progress(
+                app,
+                "checking",
+                format!("v{} ships no SHA256SUMS.txt — installing without checksum verification", info.latest_version),
+                0,
+                info.asset_size,
+            );
+            None
+        }
+    };
 
     emit_progress(
         app,
@@ -474,10 +511,15 @@ fn download_verified_zip(
         0,
         info.asset_size,
     );
+    let downloading = if name.eq_ignore_ascii_case(SETUP_NAME) {
+        "Downloading ViceCrySetup.exe"
+    } else {
+        "Downloading vicecry-win64.zip"
+    };
     let mut response = client
         .get(asset_url)
         .send()
-        .context("Downloading vicecry-win64.zip")?;
+        .context(downloading)?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
@@ -536,10 +578,12 @@ fn download_verified_zip(
         total,
     );
     let actual_hash = format!("{:x}", hasher.finalize());
-    ensure!(
-        actual_hash.eq_ignore_ascii_case(&expected_hash),
-        "SHA-256 mismatch for {ASSET_NAME}: expected {expected_hash}, got {actual_hash}"
-    );
+    if let Some(expected_hash) = &expected_hash {
+        ensure!(
+            actual_hash.eq_ignore_ascii_case(expected_hash),
+            "SHA-256 mismatch for {name}: expected {expected_hash}, got {actual_hash}"
+        );
+    }
 
     Ok(temp)
 }
@@ -694,12 +738,112 @@ impl UpdateTarget<'_> {
     }
 }
 
+/// Overrides the release metadata's compiled-in version with the release
+/// stamp the player actually has installed (`version.json` beside the exe or
+/// in the data folder), so the update dialog and the version the UI shows
+/// always agree.
+pub(crate) fn apply_installed_version(info: &mut UpdateInfo, base: &Path) {
+    info.current_version = display_version(base);
+    info.update_available = is_newer(&info.current_version, &info.latest_version);
+}
+
+/// How long the silent Setup installer may run before the launcher gives up.
+/// A wedged installer is killed; the rename-aside below keeps the previous
+/// installation intact.
+const SETUP_WAIT: Duration = Duration::from_secs(900);
+
+/// Installs through the release's NSIS Setup: silent, per-user, into the
+/// installation the runner was chosen from. The running launcher image is
+/// renamed aside first (Windows allows renaming a running executable), which
+/// frees its path for the installer; on any failure the rename is undone and
+/// nothing else has changed. Progress events keep the UI's installer
+/// watchdog fed, because NSIS itself reports nothing.
+fn install_with_setup(
+    app: &AppHandle,
+    version: &str,
+    setup: &NamedTempFile,
+    root: &Path,
+    current: &Path,
+) -> Result<()> {
+    let backup = append_suffix(current, ".old");
+    ensure!(
+        install::metadata(&backup)?.is_none(),
+        "A launcher backup already exists at {}. Close all VICECRY windows, wait for the old launcher to exit, then reopen VICECRY and retry.",
+        backup.display()
+    );
+    install::move_to_vacant(current, &backup)
+        .with_context(|| format!("Moving the running launcher aside ({})", current.display()))?;
+    let result = (|| -> Result<()> {
+        emit_progress(
+            app,
+            "installing",
+            format!("Installing VICECRY v{}…", version),
+            0,
+            None,
+        );
+        // NSIS: /S runs silently, /D overrides the install directory and
+        // must be the last argument on the command line.
+        let mut installer = crate::platform::command(setup.path());
+        installer.arg("/S").arg(format!("/D={}", root.display()));
+        let mut child = installer
+            .spawn()
+            .context("Starting the VICECRY Setup installer")?;
+        let deadline = Instant::now() + SETUP_WAIT;
+        let mut last_emit = Instant::now();
+        let status = loop {
+            match child.try_wait()? {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    bail!("The Setup installer did not finish within {} minutes", SETUP_WAIT.as_secs() / 60);
+                }
+                None => {
+                    if last_emit.elapsed() >= Duration::from_secs(10) {
+                        emit_progress(
+                            app,
+                            "installing",
+                            format!("Installing VICECRY v{}…", version),
+                            0,
+                            None,
+                        );
+                        last_emit = Instant::now();
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        };
+        ensure!(
+            status.success(),
+            "The Setup installer failed (exit code {:?})",
+            status.code()
+        );
+        ensure!(
+            root.join("vicecry-launcher.exe").is_file(),
+            "The installer did not put vicecry-launcher.exe in {}",
+            root.display()
+        );
+        ensure!(
+            root.join("vicecry.exe").is_file() || root.join("larp.exe").is_file(),
+            "The installer did not put the VICECRY runner in {}",
+            root.display()
+        );
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = install::move_to_vacant(&backup, current);
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Resolve the selected tag again. Only the official release hosts determine what to install.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
     let mut info = match version {
         Some(tag) => history::rollback(tag)?,
         None => check()?,
     };
+    apply_installed_version(&mut info, base);
     if version.is_none() && !info.update_available {
         bail!("VICECRY v{} is already up to date", info.current_version);
     }
@@ -712,19 +856,23 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
         rollback: version.is_some(),
     };
     let install_dir = target.root()?;
+    let setup = !version.is_some() && info.asset_url.as_deref().is_some_and(is_setup_asset);
 
     let client = http_client(Duration::from_secs(300))?;
-    let download = |info: &UpdateInfo| -> Result<install::Package> {
-        let temp = download_verified_zip(app, &client, info, &install_dir)?;
-        let archive = temp.reopen().context("Reopening downloaded update archive")?;
-        install::unpack(archive, version)
+    let download = |info: &UpdateInfo| -> Result<NamedTempFile> {
+        download_verified(app, &client, info, &install_dir)
     };
-    let package = match download(&info) {
+    let downloaded = match download(&info) {
         Ok(package) => package,
         // GitHub answered the check but the download failed: take the same
         // version from the mirror, verified against the mirror's checksums.
         Err(github) if info.source == Source::GitHub.name() => {
-            let mirror = history::release(Source::Mirror, Some(&format!("v{}", info.latest_version))).map_err(|e| {
+            let prefer_setup = info
+                .asset_url
+                .as_deref()
+                .map(is_setup_asset)
+                .unwrap_or(false);
+            let mirror = history::release_with(Source::Mirror, Some(&format!("v{}", info.latest_version)), prefer_setup).map_err(|e| {
                 anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
             })?;
             ensure!(
@@ -750,7 +898,11 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     );
     crate::save_import::before_update(base, &info.latest_version)
         .context("Backing up saves before installing the update")?;
-    target.apply(&install_dir, package, |exe| {
+    if setup {
+        // Hold the same installation locks as the ZIP path so Play, fixes and
+        // save writes cannot touch either directory while the installer runs.
+        let _installation = crate::instance::lock_install_pair(&install_dir, &current_exe)?;
+        install_with_setup(app, &info.latest_version, &downloaded, &install_dir, &current_exe)?;
         emit_progress(
             app,
             "restarting",
@@ -758,8 +910,24 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
             0,
             None,
         );
-        crate::instance::restart(app, exe)
-    })?;
+        let replacement = install_dir.join("vicecry-launcher.exe");
+        crate::instance::restart(app, &replacement)?;
+    } else {
+        let package = {
+            let archive = downloaded.reopen().context("Reopening downloaded update archive")?;
+            install::unpack(archive, version)?
+        };
+        target.apply(&install_dir, package, |exe| {
+            emit_progress(
+                app,
+                "restarting",
+                format!("Installed v{} - restarting VICECRY...", info.latest_version),
+                0,
+                None,
+            );
+            crate::instance::restart(app, exe)
+        })?;
+    }
     drop(transaction);
     app.exit(0);
     Ok(info)

@@ -22,6 +22,7 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Fetching checksums for v([^\s]+)…$/, 'Fetching checksums for v{0}…'],
   [/^Downloading VICECRY v([^\s]+)…$/, 'Downloading VICECRY v{0}…'],
   [/^Installing VICECRY v([^\s]+)…$/, 'Installing VICECRY v{0}…'],
+  [/^v([^\s]+) ships no SHA256SUMS\.txt — installing without checksum verification$/, 'v{0} ships no SHA256SUMS.txt — installing without checksum verification'],
   // As `updater.rs` sends it: an ASCII hyphen and three dots.
   [/^Installed v([^\s]+) - restarting VICECRY\.\.\.$/, 'Updated to v{0} — restarting VICECRY…'],
   [/^Verifying (.+)$/, 'Verifying {0}'],

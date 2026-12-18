@@ -40,6 +40,7 @@ function fixture() {
     },
     invoke(cmd, args) { calls.push([cmd, args]) },
     applyAnimationsPref() {},
+    getSoundPrefs: () => ({ enabled: false, volume: 0.6 }),
   }
   script.runInNewContext(state)
   state.click = (onboard, attrs = {}) => state.runFirstRunAction({ dataset: { onboard, ...attrs } }, state.pick, state.prepare)

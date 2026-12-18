@@ -25,17 +25,17 @@
 :root,
 :root[data-theme="ember"] {
   color-scheme: dark;
-  --bg: #0c0b0a;
-  --bg-elevated: #141210;
-  --surface: #1c1917;
-  --surface-hover: #26221f;
-  --border: #2a2522;
-  --border-strong: #433b35;
-  --fg: #f5f2ee;
-  --fg-muted: #a89f96;
-  --fg-subtle: #736a62;
-  --accent: #f97316;
-  --accent-fg: #140900;
+  --bg: #0a0614;
+  --bg-elevated: #140b24;
+  --surface: #1c112e;
+  --surface-hover: #2a1a44;
+  --border: #2f1e4d;
+  --border-strong: #4c3378;
+  --fg: #f6f2ff;
+  --fg-muted: #b3a6d4;
+  --fg-subtle: #8a7cb2;
+  --accent: #a855f7;
+  --accent-fg: #170b28;
   --ok: #4ade80;
   --warn: #fbbf24;
   --danger: #f87171;

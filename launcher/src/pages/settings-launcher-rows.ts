@@ -4,6 +4,7 @@ import { t } from '../i18n'
 import { applyAnimationsPref } from '../palette'
 import { saveConfig } from '../persistence'
 import { el, tx } from '../render'
+import { getSoundPrefs } from '../sound'
 import { state } from '../state'
 import { renderSwitch } from '../ui'
 import { views } from '../views'
@@ -16,6 +17,7 @@ let shortcutError: typeof state.notice
 export function renderLauncherRows(): string {
   const checked = savingWindowState ?? state.config.rememberWindowState ?? true
   const anims = savingAnimations ?? state.config.animations ?? true
+  const sounds = getSoundPrefs()
   const disabled = editingShortcut ? ' disabled' : ''
   return `
     <div class="setting-row" data-row-key="rememberWindowState">
@@ -33,6 +35,26 @@ export function renderLauncherRows(): string {
       </div>
       <div class="setting-control-cell">
         ${renderSwitch('launcher', 'animations', 'Animations', anims, savingAnimations !== undefined)}
+      </div>
+    </div>
+    <div class="setting-row" data-row-key="soundEnabled">
+      <div class="setting-info">
+        <label class="setting-label" for="launcher-soundEnabled">${tx('Interface sounds')}</label>
+        <p class="setting-desc">${tx('Hover and click sounds in the launcher. Turn off for a silent launcher.')}</p>
+      </div>
+      <div class="setting-control-cell">
+        ${renderSwitch('launcher', 'soundEnabled', 'Interface sounds', sounds.enabled)}
+      </div>
+    </div>
+    <div class="setting-row" data-row-key="soundVolume">
+      <div class="setting-info">
+        <label class="setting-label" for="launcher-soundVolume">${tx('Sound volume')}</label>
+        <p class="setting-desc">${tx('How loud interface sounds play.')}</p>
+      </div>
+      <div class="setting-control-cell volume-control">
+        <input type="range" id="launcher-soundVolume" data-launcher="soundVolume" min="0" max="100" step="5"
+          value="${Math.round(sounds.volume * 100)}" aria-label="${tx('Sound volume')}">
+        <span class="slider-readout" id="launcher-soundVolume-readout">${Math.round(sounds.volume * 100)}%</span>
       </div>
     </div>
     ${state.boot?.platform?.shortcut === false ? '' : `<div class="setting-row" data-row-key="desktopShortcut">

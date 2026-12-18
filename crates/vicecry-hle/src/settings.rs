@@ -286,7 +286,7 @@ fn ours(target: Target, value: Option<f64>) {
             _ => Mode::On,
         }),
         Target::FrameWarp => vicecry_gpu::framewarp::set_mode(vicecry_gpu::framewarp::Mode::from_u8(
-            value.unwrap_or(0.0) as u8,
+            value.unwrap_or(1.0) as u8,
         )),
         Target::FrameGeneration => {
             vicecry_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);

@@ -1,5 +1,12 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Interface sounds": "Звуки интерфейса",
+  "Hover and click sounds in the launcher. Turn off for a silent launcher.": "Звуковые эффекты при наведении, щелчках и смене состояния. Отключите для тихого режима.",
+  "Sound volume": "Громкость звуков",
+  "How loud interface sounds play.": "Громкость звуков интерфейса лаунчера.",
+  "Click to start": "Нажмите, чтобы начать",
+  "Vice Purple": "Vice Purple",
+  "Neon violet over midnight glass": "Неоновый фиолетовый на фоне полуночного стекла",
   "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "Движение панелей, меню и выделений. Отключите для максимальной стабильности или на медленных устройствах.",
   "Animations": "Анимация",
   "Apply FSR preset": "Применить профиль FSR",
@@ -649,6 +656,7 @@ export default {
   "Fallback right-stick deflection per pixel when Native Aim is off or in weapon wheel (default 0.135).": "Отклонение правого стика на пиксель при выключенном прямом прицеливании или открытом колесе оружия (по умолчанию 0,135).",
   "Feel resistance in the L2 and R2 triggers.": "Добавляет сопротивление при нажатии на курки L2 и R2.",
   "Fetching checksums for v{0}…": "Получение контрольных сумм для v{0}…",
+  "v{0} ships no SHA256SUMS.txt — installing without checksum verification": "v{0} без SHA256SUMS.txt — установка без проверки контрольной суммы",
   "Fewer pedestrians can improve FPS in busy areas.": "Если снизить число пешеходов, в людных местах может вырасти FPS.",
   "Fewer vehicles can improve FPS in busy areas.": "Если уменьшить поток машин, в оживлённых районах может вырасти FPS.",
   "File conflict": "Конфликт файлов",

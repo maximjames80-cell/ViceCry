@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0 - Vice Purple launcher, splash + sound design, latency guard, software frame warp
+
+### Launcher
+- **Complete redesign: Vice Purple.** A new dark-purple visual identity from the ground up: near-black violet backgrounds with a slow four-blob aurora glow, glassmorphism surfaces (translucent cards, violet hairline borders, backdrop blur), a gradient hero Play button with idle glow pulse and a satisfying press, glowing status pills, a sliding nav marker and a branded spinner. Verified body-text contrast (>= 4.5:1) throughout.
+- **Intro splash animation.** The launcher opens on a fullscreen branded intro: the ViceCry emblem draws in, the wordmark staggers in letter by letter over a shimmer bar, then dissolves into the interface. It skips on any click or keypress and degrades to a brief static frame when animations are off.
+- **Interface sounds, zero assets.** Hover blips, click ticks, toggle snaps, success/error chimes and a navigation whoosh are synthesized live with the Web Audio API (oscillators + filtered noise). A master switch and volume slider live in Settings; the choice persists; nothing blocks the UI thread and nothing plays before the first interaction.
+- **Titlebar brand strip.** The emblem, the ViceCry name, the live version pill, session status and GPU chip sit in a refreshed titlebar kept up to date by the 1-second heartbeat.
+- **Error safety net.** A global handler clears any stuck busy/disabled overlay state on `window.error`/`unhandledrejection`, so a failing async handler can never leave every button dead.
+
+### Runtime
+- **Latency guard: the frame-generation input lag is attacked at every layer.** The reported pad-to-picture delay of up to a second came from generated pictures queueing behind each other while the card fell behind the pacing. Four mechanisms now work together:
+  - **Software frame warp.** When NVIDIA's Reflex 2 plugin is unavailable (it needs newer cards), the layer's own late warp stands in: once per title frame the newest latched look input (raw mouse plus stick, online-calibrated) is turned into a budget-capped camera turn, and every picture of that frame is warped to the newest camera at present time with the exact clip-to-clip projection — before the interface planes go over it, so the HUD stays put. Where the NVIDIA plugin does work it is used as before; `frame_warp` now defaults to on.
+  - **Fresh-schedule compaction.** When look input arrived after a frame's camera was captured, the trailing generated pictures (whose content is older than that input) are dropped and the title's own picture shows one step sooner.
+  - **Staleness skip.** The pacing thread shows the newest picture that is due now; late ones before it are dropped instead of shown in order, so a backlog can never pile up.
+  - **Adaptive presented count.** If the card cannot keep the pacing (pictures late or dropped), the generated count steps down a level per starved title frame and steps back up after a long clean stretch — fewer, fresher frames beat a stale queue. Frame latency is additionally held at 1 in the swap chain when generation turns on.
+
+## 1.1.0 - update-proof version stamp, frame-generation latency budget, freeze watchdog, motion design
 ## 1.1.0 - update-proof version stamp, frame-generation latency budget, freeze watchdog, motion design
 
 ### Launcher

@@ -116,6 +116,7 @@ function drawInstallProgress(banner: HTMLElement): void {
         : ''
   banner.innerHTML = `
     <div class="update-banner-head">
+      <span class="vc-spinner" aria-hidden="true"></span>
       <div class="update-banner-copy">
         <strong>${esc(msg)}</strong>
         ${detail ? `<small>${esc(detail)}</small>` : ''}

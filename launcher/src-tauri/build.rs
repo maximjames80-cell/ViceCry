@@ -47,6 +47,41 @@ fn emit_shipped_shaders() {
     fs::write(out_dir.join("shipped_shaders.rs"), code).unwrap();
 }
 
+// The release stamp (`version.json`) the launcher reads beside its
+// executable. It is generated here — never hand-written — so the version the
+// UI shows always comes from the package that was actually built, and the
+// env override VICECRY_BUILD_ID appears as `build_id` exactly as the scripts
+// embed it into the binaries. Written next to the built executable so the
+// packaging step ships it with the payload.
+fn emit_version_stamp() {
+    // Cargo.toml's package version is the single source of truth for the
+    // shipped release; tauri.conf.json is kept at the same number.
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    let build_id = env::var("VICECRY_BUILD_ID")
+        .ok()
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "dev".into());
+    let stamp = format!(
+        "{{\n  \"version\": \"{}\",\n  \"build_id\": \"{}\",\n  \"channel\": \"stable\"\n}}\n",
+        plain(&version),
+        plain(&build_id),
+    );
+    // OUT_DIR is <target>/<triple>/<profile>/build/<pkg>-<hash>/out: the
+    // profile dir three levels up is where the executable itself lands.
+    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+    if let Some(profile_dir) = out_dir.ancestors().nth(3) {
+        let _ = fs::write(profile_dir.join("version.json"), stamp);
+    }
+}
+
+// A stamp value is constrained to characters that need no JSON escaping.
+fn plain(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+' | ':') { c } else { '_' })
+        .collect()
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=icons/icon.png");
@@ -57,6 +92,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VICECRY_SOURCE_COMMIT");
     let commit = env::var("VICECRY_SOURCE_COMMIT").unwrap_or_else(|_| "dev".into());
     println!("cargo:rustc-env=VICECRY_SOURCE_COMMIT={commit}");
+    emit_version_stamp();
     emit_shipped_shaders();
     tauri_build::build();
 }

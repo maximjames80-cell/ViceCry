@@ -19,7 +19,8 @@ use crate::dlssfg::View;
 use crate::host::Host;
 
 pub(crate) mod field;
-mod margin;
+pub(crate) mod margin;
+pub(crate) mod soft;
 
 /// NVIDIA NGX Feature ID 15 (`NVSDK_NGX_Feature_Reserved15` = Reflex 2 Latewarp).
 const NGX_FEATURE_LATEWARP: i32 = 15;
@@ -28,9 +29,10 @@ const NGX_FEATURE_LATEWARP: i32 = 15;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Mode {
-    /// Disabled (default): zero overhead.
+    /// Disabled: zero overhead.
     Off = 0,
-    /// Enabled: NVIDIA Reflex 2 Frame Warp (`nvngx_latewarp.dll`, NGX Feature 15).
+    /// Enabled: NVIDIA Reflex 2 Frame Warp (`nvngx_latewarp.dll`, NGX Feature
+    /// 15) where the card takes it, the layer's own software warp otherwise.
     On = 1,
 }
 
@@ -56,8 +58,9 @@ impl Mode {
     }
 }
 
-/// Active mode (off until selected in settings.ini).
-static MODE: AtomicU8 = AtomicU8::new(Mode::Off as u8);
+/// Active mode (on by default: the layer's own warp stands in where
+/// NVIDIA's plugin cannot; `settings.ini` `frame_warp=0` goes without).
+static MODE: AtomicU8 = AtomicU8::new(Mode::On as u8);
 static ENV_INIT: OnceLock<CameraTuning> = OnceLock::new();
 
 // Adapted from tomk134/vicecry-fw v0.7.0-fw4 (02792df, GPL-3.0-or-later).
@@ -233,7 +236,8 @@ fn edge_pad() -> u32 {
 /// Snapshot of live Reflex 2 Frame Warp metrics for the expanded F9 overlay.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OverlayStats {
-    /// `0` = armed/idle, `1` = NVIDIA Reflex 2 (NGX).
+    /// `0` = armed/idle, `1` = NVIDIA Reflex 2 (NGX), `2` = the layer's
+    /// software warp.
     pub(crate) backend: u8,
     pub(crate) missing_dll: bool,
     pub(crate) trusted: bool,
@@ -267,8 +271,13 @@ pub fn status() -> String {
     if !active() {
         return String::new();
     }
+    if ACTIVE_BACKEND.load(Ordering::Relaxed) == 2 {
+        let deg = LAST_WARP_DEG_X100.load(Ordering::Relaxed) as f32 / 100.0;
+        let warped = WARPED_FRAMES.load(Ordering::Relaxed);
+        return format!("ViceCry software warp | {deg:.2} deg | {warped} frames");
+    }
     if ACTIVE_BACKEND.load(Ordering::Relaxed) == 0 && latewarp_dll_path().is_none() {
-        return "nvngx_latewarp.dll not found (place in dlss/ or streamline/)".to_owned();
+        return "nvngx_latewarp.dll not found (place in dlss/ or streamline/); the layer's own warp stands in".to_owned();
     }
     if !TRUSTED_NOW.load(Ordering::Relaxed) {
         return "NVIDIA Reflex 2 (calibrating camera...)".to_owned();
@@ -763,6 +772,19 @@ pub(crate) fn publish_view(view: Option<View>, c: ConsumedInput) {
     tracker.latest = view.map(|v| (v, c));
 }
 
+/// Whether look input arrived after `since`'s watermarks (the frame's camera
+/// was captured there): the pictures of that frame display motion older than
+/// that input. Live mouse and stick totals against the snapshot's.
+pub(crate) fn fresh_look_since(since: &ConsumedInput) -> bool {
+    if !active() {
+        return false;
+    }
+    let tracker = POSE.lock().unwrap_or_else(|e| e.into_inner());
+    tracker.live_mouse != (since.mouse_x, since.mouse_y)
+        || LIVE_STICK_X.load(Ordering::Acquire) != since.stick_x
+        || LIVE_STICK_Y.load(Ordering::Acquire) != since.stick_y
+}
+
 /// A submitted miss reached presentation. An abandoned recording or an
 /// earlier miss superseded on the same present does not take this path.
 pub(crate) fn missed_present() {
@@ -770,8 +792,8 @@ pub(crate) fn missed_present() {
 }
 
 #[derive(Default)]
-struct Prediction {
-    turn: [f64; 2],
+pub(crate) struct Prediction {
+    pub(crate) turn: [f64; 2],
     radius: f64,
     age_ms: f64,
     trusted: bool,
@@ -917,8 +939,7 @@ pub(crate) fn observed_camera_delta(prev: &View, cur: &View) -> (f64, f64, f64) 
 }
 
 /// Builds a target [`View`] rotated from `rendered` by `(yaw_right_rad, pitch_up_rad)`.
-#[cfg(test)]
-fn build_target_view(rendered: &View, yaw: f64, pitch: f64) -> View {
+pub(crate) fn build_target_view(rendered: &View, yaw: f64, pitch: f64) -> View {
     orbit_view(rendered, yaw, pitch, 0.0)
 }
 
@@ -973,7 +994,7 @@ fn orbit_view(rendered: &View, yaw_right_rad: f64, pitch_up_rad: f64, radius: f6
 }
 
 #[inline]
-fn to_f32_16(m: &[[f64; 4]; 4]) -> [f32; 16] {
+pub(crate) fn to_f32_16(m: &[[f64; 4]; 4]) -> [f32; 16] {
     let mut out = [0.0f32; 16];
     for r in 0..4 {
         for c in 0..4 {
@@ -1490,7 +1511,7 @@ pub(crate) fn before_resize() {
     }
 }
 
-fn uav_compatible_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
+pub(crate) fn uav_compatible_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
     match fmt {
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -1498,7 +1519,7 @@ fn uav_compatible_format(fmt: DXGI_FORMAT) -> DXGI_FORMAT {
     }
 }
 
-fn transition(
+pub(crate) fn transition(
     res: &ID3D12Resource,
     before: D3D12_RESOURCE_STATES,
     after: D3D12_RESOURCE_STATES,
@@ -1515,6 +1536,40 @@ fn transition(
             }),
         },
     }
+}
+
+/// One look prediction per presented frame, shared by the NGX warp
+/// ([`record_warp`]) and the layer's own software warp ([`soft_turn`]): the
+/// tracker's smoothed, budget-capped camera turn for the input newer than
+/// `consumed`. `None` when the warp is off.
+pub(crate) fn predicted_turn(view: &View, c: ConsumedInput, reset: bool) -> Option<Prediction> {
+    if mode() == Mode::Off {
+        return None;
+    }
+    let now = now_ns();
+    let delay_ns =
+        (f32::from_bits(INPUT_DELAY_MS_BITS.load(Ordering::Relaxed)) as f64 * 1_000_000.0) as u64;
+    let mut tracker = POSE.lock().unwrap_or_else(|e| e.into_inner());
+    let reset = reset || look_locked() || c.generation != GENERATION.load(Ordering::Acquire)
+        || c.first != FIRST_PERSON.load(Ordering::Relaxed) || c.vehicle != VEHICLE.load(Ordering::Relaxed);
+    Some(tracker.predict(view, c, now, delay_ns, reset))
+}
+
+/// The layer's own software warp, one turn per title frame: how much the
+/// newest latched look input moves the camera past the picture being shown
+/// (radians, `[yaw, pitch]`, budget-capped and smoothed). `None` when the
+/// warp is off or the turn is negligible. The turn is warped away by
+/// [`soft::record`] at each show of that frame's pictures.
+pub(crate) fn soft_turn(view: &View, c: ConsumedInput, reset: bool) -> Option<[f64; 2]> {
+    let pred = predicted_turn(view, c, reset)?;
+    let turn = pred.turn;
+    if !turn.iter().all(|t| t.is_finite()) || turn[0].hypot(turn[1]) < 0.000_35 {
+        return None;
+    }
+    TRUSTED_NOW.store(pred.trusted, Ordering::Relaxed);
+    LAST_WARP_DEG_X100.store((turn[0].hypot(turn[1]).to_degrees() * 100.0).round() as u32, Ordering::Relaxed);
+    ACTIVE_BACKEND.store(2, Ordering::Relaxed);
+    Some(turn)
 }
 
 /// Records NVIDIA Reflex 2 Frame Warp on `list`, warping the HUDless 3D scene
@@ -1541,17 +1596,8 @@ pub(crate) fn record_warp(
         return None;
     }
 
-    let now = now_ns();
-    let delay_ns =
-        (f32::from_bits(INPUT_DELAY_MS_BITS.load(Ordering::Relaxed)) as f64 * 1_000_000.0) as u64;
-
     let c = inputs.consumed;
-    let pred = {
-        let mut tracker = POSE.lock().unwrap_or_else(|e| e.into_inner());
-        let reset = inputs.reset || look_locked() || c.generation != GENERATION.load(Ordering::Acquire)
-            || c.first != FIRST_PERSON.load(Ordering::Relaxed) || c.vehicle != VEHICLE.load(Ordering::Relaxed);
-        tracker.predict(&inputs.view, c, now, delay_ns, reset)
-    };
+    let pred = predicted_turn(&inputs.view, c, inputs.reset)?;
     TRUSTED_NOW.store(pred.trusted, Ordering::Relaxed);
     let [dyaw, dpitch] = pred.turn;
     let turn_deg = dyaw.hypot(dpitch).to_degrees();

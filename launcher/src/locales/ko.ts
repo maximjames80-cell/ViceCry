@@ -1,6 +1,13 @@
 // Full Korean (ko) launcher translations for VICECRY.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Interface sounds": "인터페이스 소리",
+  "Hover and click sounds in the launcher. Turn off for a silent launcher.": "마우스 오버, 클릭, 상태 변경 효과음입니다. 조용한 런처를 원하면 끄세요.",
+  "Sound volume": "소리 크기",
+  "How loud interface sounds play.": "런처 인터페이스 소리의 크기입니다.",
+  "Click to start": "클릭해서 시작",
+  "Vice Purple": "Vice Purple",
+  "Neon violet over midnight glass": "한밤의 유리 위 네온 바이올렛",
   "Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.": "패널, 메뉴 및 강조 표시의 움직임입니다. 최대 안정성을 위해 또는 느린 기기에서 끄세요.",
   "Animations": "애니메이션",
   "Apply FSR preset": "FSR 프리셋 적용",
@@ -637,6 +644,7 @@ export default {
   "Fallback right-stick deflection per pixel when Native Aim is off or in weapon wheel (default 0.135).": "네이티브 조준이 꺼져 있거나 무기 휠에서 사용하는 픽셀당 우스틱 감도입니다 (기본값 0.135).",
   "Feel resistance in the L2 and R2 triggers.": "L2와 R2 트리거를 누를 때 저항이 느껴집니다.",
   "Fetching checksums for v{0}…": "v{0} 체크섬 가져오는 중…",
+  "v{0} ships no SHA256SUMS.txt — installing without checksum verification": "v{0}에 SHA256SUMS.txt가 없습니다 — 체크섬 검증 없이 설치합니다",
   "Fewer pedestrians can improve FPS in busy areas.": "보행자 수를 줄이면 혼잡한 지역에서 FPS가 높아질 수 있습니다.",
   "Fewer vehicles can improve FPS in busy areas.": "차량 수를 줄이면 혼잡한 지역에서 FPS가 높아질 수 있습니다.",
   "File conflict": "파일 충돌",

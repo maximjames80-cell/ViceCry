@@ -61,16 +61,19 @@ pub(crate) fn elevated_powershell(script: &str) -> Result<()> {
     let outer = format!(
         "try {{ $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop -ArgumentList '-NoProfile','-NonInteractive','-Command','{inner}' }} catch {{ exit 1223 }}; if (-not $p) {{ exit 1223 }}; exit $p.ExitCode"
     );
-    let status = command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &outer,
-        ])
-        .status()
+    // A prompt that is never answered (hidden behind the launcher window)
+    // must not hold the caller's promise open forever: bounded wait, then
+    // kill, so the Setup tab unlocks with a clear error.
+    let mut shell = command("powershell.exe");
+    shell.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        &outer,
+    ]);
+    let status = crate::process::run_bounded(shell, crate::process::ELEVATION_WAIT, "PowerShell")
         .context("Starting PowerShell")?;
     if !status.success() {
         bail!("The change was not made (administrator approval canceled or failed).");
@@ -202,12 +205,17 @@ pub(crate) fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<
         return None;
     }
     crate::instance::probe(exe.parent()?, || {
-        let code = command(exe)
-            .current_dir(root)
-            .arg("nvprofile")
-            .status()
-            .ok()?
-            .code();
+        // A driver probe that never exits must not pin the Setup tab's busy
+        // flag: bounded wait, then the check simply reports "could not check".
+        let mut probe_command = command(exe);
+        probe_command.current_dir(root).arg("nvprofile");
+        let code = crate::process::run_bounded(
+            probe_command,
+            crate::process::PROBE_WAIT,
+            "The NVIDIA profile check",
+        )
+        .ok()?
+        .code();
         Some(nvprofile_check(code))
     })
 }

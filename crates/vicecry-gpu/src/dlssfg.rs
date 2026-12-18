@@ -84,11 +84,11 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
     D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
-    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, ID3D12CommandAllocator, ID3D12Fence,
+    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, D3D12_RESOURCE_STATE_COMMON, ID3D12CommandAllocator, ID3D12Fence,
     ID3D12GraphicsCommandList, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
+use windows::Win32::Graphics::Dxgi::{IDXGISwapChain2, IDXGISwapChain3};
 use windows::core::Interface;
 
 use crate::host::{Host, HostList, transition};
@@ -395,6 +395,57 @@ fn note_age_cap(generator: Generator, ask: u32, cap: u32) {
     }
 }
 
+/// Latency guard: the presented count the card can actually keep. 0: the
+/// asked count stands; more than 0: hold at this many generated frames.
+/// Pictures shown late or dropped mean the card cannot keep the pacing —
+/// fewer, fresher frames beat a stale queue — and the count steps down one
+/// level per starved title frame, up one level per long clean stretch.
+static GOV_CLAMP: AtomicU32 = AtomicU32::new(0);
+/// Title frames in a row without a late or dropped picture.
+static GOV_CLEAN: AtomicU32 = AtomicU32::new(0);
+/// Pictures late or dropped within one title frame that starve the count.
+const GOV_BACKLOG: u32 = 2;
+/// Clean title frames before one step back up.
+const GOV_RESTORE: u32 = 300;
+
+/// One step of the latency guard's governor, per title frame: `dropped` and
+/// `late` are what the last cycle could not show, `ask` the count asked for.
+fn governor_step(dropped: u32, late: u32, ask: u32) {
+    if ask == 0 {
+        return;
+    }
+    let clamp = GOV_CLAMP.load(Relaxed);
+    if dropped + late >= GOV_BACKLOG {
+        GOV_CLEAN.store(0, Relaxed);
+        let next = match clamp {
+            0 => ask - 1,
+            held => held.saturating_sub(1).max(1),
+        };
+        if next != clamp {
+            GOV_CLAMP.store(next, Relaxed);
+            tracing::warn!(
+                dropped,
+                late,
+                held = next + 1,
+                "latency guard: frame generation holds {} generated frame(s) to the title's; the pictures fell behind the pacing",
+                next + 1
+            );
+        }
+    } else if clamp != 0 {
+        let clean = GOV_CLEAN.fetch_add(1, Relaxed) + 1;
+        if clean >= GOV_RESTORE {
+            GOV_CLEAN.store(0, Relaxed);
+            if clamp + 1 >= ask {
+                GOV_CLAMP.store(0, Relaxed);
+                tracing::info!("latency guard: frame generation is back at the asked count");
+            } else {
+                GOV_CLAMP.store(clamp + 1, Relaxed);
+                tracing::info!(held = clamp + 2, "latency guard: frame generation steps back up");
+            }
+        }
+    }
+}
+
 /// The generator asked for, and the count asked for within what it offers.
 /// For XeSS, 0 (FSR's, which turns the layer's generation off): that is
 /// Intel's swap chain (`crate::xefg`), taken at startup, and the layer's
@@ -409,7 +460,8 @@ fn wanted() -> (Generator, u32) {
             let ask = asked().min(most_now(generator, *most));
             let cap = age_budget_cap();
             note_age_cap(generator, ask, cap);
-            (generator, ask.min(cap))
+            let held = GOV_CLAMP.load(Relaxed);
+            (generator, ask.min(cap).min(if held == 0 { u32::MAX } else { held }))
         }
         _ => (generator, 0),
     }
@@ -1229,6 +1281,10 @@ struct Presenting {
     interval: Duration,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
+    /// The frame's camera and the soft warp turn for its pictures: the
+    /// newest latched look input the pictures do not carry yet (latency
+    /// guard), warped away at each show. None when the warp is off.
+    warp: Option<(View, [f64; 2])>,
     /// The next evaluation starts anew: the frame before it was not given
     /// to the feature.
     anew: bool,
@@ -1266,6 +1322,7 @@ impl Presenting {
             last: None,
             interval: Duration::from_micros(33_333),
             earlier: None,
+            warp: None,
             anew: true,
             step: Duration::from_micros(33_333),
             failures: 0,
@@ -1340,7 +1397,9 @@ impl Presenting {
     }
 
     /// Shows one of our pictures: put into the swap chain's buffer on a
-    /// list of ours, with the planes over it, then presented.
+    /// list of ours, with the planes over it, then presented. With the
+    /// latency guard's turn, the picture is warped to the newest latched
+    /// look input before the planes go over it, so the HUD stays put.
     fn show(&mut self, host: &Host, shown: Shown) {
         let Some(pictures) = self.pictures.clone() else { return };
         let source = match shown {
@@ -1358,6 +1417,10 @@ impl Presenting {
         let whole = [pictures.made_for.0, pictures.made_for.1] == size;
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
+        // The soft warp of this frame's pictures (latency guard): the turn
+        // and camera were latched at the frame's present.
+        let warp = self.warp.clone();
+        let mut warp_out = Option::<ID3D12Resource>::None;
         let ran = self.run(host, |list| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
@@ -1373,7 +1436,38 @@ impl Presenting {
             unsafe {
                 if whole {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                    list.CopyResource(&back, source);
+                    let warped = match warp.as_ref() {
+                        Some((view, turn)) => {
+                            let mut work = crate::framewarp::WarpWork::default();
+                            crate::framewarp::soft::record(
+                                host,
+                                list,
+                                source,
+                                size,
+                                format,
+                                view,
+                                *turn,
+                                &mut work,
+                            )
+                            .then_some(work.output)
+                            .flatten()
+                        }
+                        None => None,
+                    };
+                    match warped {
+                        Some(output) => {
+                            list.CopyResource(&back, &output);
+                            // Back to the state the next frame's list meets
+                            // it in; the texture stays till this list ran.
+                            list.ResourceBarrier(&[transition(
+                                &output,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                D3D12_RESOURCE_STATE_COMMON,
+                            )]);
+                            warp_out = Some(output);
+                        }
+                        None => list.CopyResource(&back, source),
+                    }
                 }
                 if !whole || !pictures.over.is_empty() {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1394,6 +1488,10 @@ impl Presenting {
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
+        }
+        if let Some(output) = warp_out {
+            // Until that list has run (or at once, if it did not).
+            self.retire(Box::new(output));
         }
         if ran {
             self.present();
@@ -1590,6 +1688,15 @@ fn switch(
         None => {
             // Of frames before it was on, and maybe of one long before.
             forget_inputs();
+            // Latency guard: hold the swap chain's own frame queue at one,
+            // so what we pace is the newest there is.
+            match swap_chain.cast::<IDXGISwapChain2>().ok() {
+                Some(chain) => match unsafe { chain.SetMaximumFrameLatency(1) } {
+                    Ok(()) => tracing::info!("latency guard: the swap chain holds one frame at most (SetMaximumFrameLatency(1))"),
+                    Err(error) => tracing::debug!(%error, "latency guard: SetMaximumFrameLatency(1) refused"),
+                },
+                None => tracing::debug!("latency guard: no IDXGISwapChain2 for the frame latency hold"),
+            }
             let Some(made) = Presenting::new(host, swap_chain, window) else {
                 give_up(generator, format_args!("no fence"));
                 return 0;
@@ -1669,6 +1776,13 @@ pub(crate) fn present(
     }
     // What still waits is shown in the window as it was when it was made.
     p.catch_up(host);
+    // Latency guard: what the last cycle could not show tells whether the
+    // card keeps the pacing; the presented count follows it. The warp turn
+    // is one frame's: a new one is latched if this frame generates.
+    let drained = u32::try_from(DROPPED.swap(0, Relaxed)).unwrap_or(u32::MAX);
+    let late = u32::try_from(LATE.swap(0, Relaxed)).unwrap_or(u32::MAX);
+    governor_step(drained, late, each);
+    p.warp = None;
     // Even a present with no captured inputs must free finished slots.
     p.reap();
     p.window = (window, format);
@@ -1864,16 +1978,29 @@ pub(crate) fn present(
     p.failures = 0;
     p.anew = false;
     p.earlier = Some(view);
+    // Latency guard: one look turn per title frame, latched now, warped away
+    // at each show of this frame's pictures (the newest input the pictures do
+    // not carry yet).
+    p.warp = crate::framewarp::soft_turn(&view, inputs.consumed, reset)
+        .map(|turn| (view, turn));
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     // The first generated frame now; the others and the title's own at
     // even steps of its frame time.
     p.show(host, Shown::Generated(0));
     let step = p.interval / (each + 1);
-    for k in 1..each {
+    // Latency guard: look input newer than this frame's camera makes the
+    // trailing generated pictures display motion older than that input:
+    // one slot fewer, and the title's own picture that much sooner.
+    let mut slots = each;
+    if slots > 1 && crate::framewarp::fresh_look_since(&inputs.consumed) {
+        slots -= 1;
+        DROPPED.fetch_add(1, Relaxed);
+    }
+    for k in 1..slots {
         p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
     }
-    p.waiting.push_back((now + step * each, Shown::Kept));
+    p.waiting.push_back((now + step * slots, Shown::Kept));
     drop(presenting);
     WAITING.notify_one();
     true
@@ -2435,11 +2562,32 @@ fn pacer() {
                 if at > now {
                     WAITING.wait_timeout(presenting, at - now).unwrap_or_else(|e| e.into_inner()).0
                 } else {
-                    if let Some(p) = presenting.as_mut()
-                        && let Some((_, shown)) = p.waiting.pop_front()
-                    {
-                        let _zone = vicecry_tracy::zone!("frame generation: show a waiting picture");
-                        p.show(host, shown);
+                    if let Some(p) = presenting.as_mut() {
+                        // Latency guard: a late picture is a stale picture.
+                        // Show the newest one due now; the ones before it go.
+                        let mut shown = None;
+                        while p.waiting.front().is_some_and(|(at, _)| *at <= now) {
+                            let Some((_, next)) = p.waiting.pop_front() else { break };
+                            match (shown, next) {
+                                (Some(previous), Shown::Generated(_)) => {
+                                    DROPPED.fetch_add(1, Relaxed);
+                                    shown = Some(previous);
+                                }
+                                (_, Shown::Kept) => {
+                                    // The title's own picture is the freshest
+                                    // content of the cycle: it wins the batch.
+                                    if shown.is_some() {
+                                        DROPPED.fetch_add(1, Relaxed);
+                                    }
+                                    shown = Some(Shown::Kept);
+                                }
+                                (None, generated) => shown = Some(generated),
+                            }
+                        }
+                        if let Some(shown) = shown {
+                            let _zone = vicecry_tracy::zone!("frame generation: show a waiting picture");
+                            p.show(host, shown);
+                        }
                     }
                     presenting
                 }

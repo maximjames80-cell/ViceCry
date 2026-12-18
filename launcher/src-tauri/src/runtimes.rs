@@ -593,14 +593,18 @@ fn component_dir(root: &Path, id: Option<&str>) -> Result<PathBuf> {
     Ok(target)
 }
 
-#[tauri::command(async)]
-pub(crate) fn open_runtime_folder(vicecry_exe: PathBuf, id: Option<String>) -> crate::Reply<()> {
-    crate::reply((|| {
-        crate::platform::validate_runtime(&vicecry_exe)?;
-        let root = crate::process::runtime_dir(&vicecry_exe)?;
-        ensure!(root.is_absolute(), "Select an absolute installation path");
-        crate::platform::open(component_dir(&root, id.as_deref())?.as_os_str())
-    })())
+#[tauri::command]
+pub(crate) async fn open_runtime_folder(vicecry_exe: PathBuf, id: Option<String>) -> crate::Reply<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::reply((|| {
+            crate::platform::validate_runtime(&vicecry_exe)?;
+            let root = crate::process::runtime_dir(&vicecry_exe)?;
+            ensure!(root.is_absolute(), "Select an absolute installation path");
+            crate::platform::open(component_dir(&root, id.as_deref())?.as_os_str())
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn install_one(

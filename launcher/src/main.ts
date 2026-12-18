@@ -91,6 +91,9 @@ import {
   type UpdateProgress,
 } from './types'
 import { navigationIndex } from './ui'
+import { provideStateReader } from './sound'
+import { mountSplash, notifySplashReady } from './splash'
+import { updateTitlebarStatus } from './titlebar'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import './mods.css'
@@ -98,6 +101,7 @@ import './theme.css'
 import './style.css'
 import './shell.css'
 import './motion.css'
+import './vice.css'
 
 function wireEvents(): void {
   app.addEventListener('click', async event => {
@@ -431,6 +435,10 @@ function wireEvents(): void {
     updateTopbarLiveChip()
     updateShaderDrawer()
   }, 1000)
+
+  // Titlebar brand strip: mirrors the session status and GPU chip once a
+  // second, the same cadence the footer status uses.
+  window.setInterval(() => updateTitlebarStatus(), 1000)
 }
 
 async function refreshSetup(): Promise<void> {
@@ -564,7 +572,15 @@ async function detectHardware(): Promise<void> {
   }
 }
 
-void main().catch(error => {
-  if (!el('notice')) mountShell()
-  setNotice(error, true)
-})
+provideStateReader(() => state)
+mountSplash()
+
+void main()
+  .catch(error => {
+    if (!el('notice')) mountShell()
+    setNotice(error, true)
+  })
+  .finally(() => {
+    notifySplashReady()
+    updateTitlebarStatus()
+  })

@@ -145,6 +145,11 @@ fn settings_write(io: &Mutex<bool>) -> Reply<MutexGuard<'_, bool>> {
     Ok(frozen)
 }
 
+// Runs a blocking command body on the blocking pool. Never hold a lock or scan
+// a disk on an async-runtime worker: the worker pool is what async commands
+// (bootstrap, Play, checks) are polled on, and one blocked worker is one step
+// toward the frozen-UI report.
+
 // Adapted from an upstream race-condition fix. Always take operations
 // first. While it is held, no update can freeze the launcher, so operations
 // that don't touch settings can release the second guard immediately.
@@ -281,50 +286,81 @@ fn updater_runtime_install_keeps_operations_exclusive_and_settings_available() {
     freeze_for_update(&state, || Ok(())).unwrap();
 }
 
-#[tauri::command(async)]
-fn save_config(
+// Every command below runs its body on a blocking thread. Tauri executes a
+// sync `(async)` command on an async-runtime WORKER, and a command that blocks
+// such a worker (a lock, a scan, a process wait) starves every other command
+// future — the "one click and the launcher is dead" freeze. spawn_blocking
+// keeps the runtime responsive no matter how busy the game disk is.
+
+#[tauri::command]
+async fn save_config(
+    app: AppHandle,
     state: State<'_, Launcher>,
-    memory: State<'_, window_state::Memory>,
     config: Config,
 ) -> Reply<()> {
-    let _lock = settings_write(&state.settings_io)?;
-    reply(platform::ready(&state.base).and_then(|_| config.save(&state.base)))?;
-    memory.set_enabled(config.remember_window_state);
-    Ok(())
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _lock = settings_write(&state.settings_io)?;
+        reply(platform::ready(&state.base).and_then(|_| config.save(&state.base)))?;
+        app.state::<window_state::Memory>().set_enabled(config.remember_window_state);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
-// Every remaining command below runs with `(async)`: its body executes on a
-// blocking thread instead of the main thread. A command that reads, writes or
-// scans files on the main thread is what a busy game disk turns into a
-// "Keine Rückmeldung" window — the game keeps running while the message
-// pump is stuck in file I/O behind settings locks.
+// Every remaining command body executes on a blocking thread (spawn_blocking),
+// never on the main thread and never on an async-runtime worker. A command
+// that reads, writes or scans files on the main thread is what a busy game
+// disk turns into a "Keine Rückmeldung" window — the game keeps running while
+// the message pump is stuck in file I/O behind settings locks.
 
-#[tauri::command(async)]
-fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values> {
-    let _lock = state.settings_io.lock().unwrap();
-    reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir)))
+async fn settings_command<T, F>(state: State<'_, Launcher>, work: F) -> Reply<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Launcher) -> Reply<T> + Send + 'static,
+{
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || work(&state))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
-#[tauri::command(async)]
-fn save_settings(state: State<'_, Launcher>, data_dir: PathBuf, changes: Values) -> Reply<Values> {
-    let _lock = settings_write(&state.settings_io)?;
-    reply(config::data_dir(&data_dir).and_then(|dir| settings::save(&dir, &changes)))
+#[tauri::command]
+async fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values> {
+    settings_command(state, move |launcher| {
+        let _lock = launcher.settings_io.lock().unwrap();
+        reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir)))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn load_bindings(
+#[tauri::command]
+async fn save_settings(state: State<'_, Launcher>, data_dir: PathBuf, changes: Values) -> Reply<Values> {
+    settings_command(state, move |launcher| {
+        let _lock = settings_write(&launcher.settings_io)?;
+        reply(config::data_dir(&data_dir).and_then(|dir| settings::save(&dir, &changes)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn load_bindings(
     state: State<'_, Launcher>,
     bindings_path: PathBuf,
     game_dir: PathBuf,
     data_dir: PathBuf,
 ) -> Reply<bindings::BindingsPayload> {
-    let _lock = state.settings_io.lock().unwrap();
-    let target = bindings::resolve_path(&bindings_path, &game_dir, &data_dir, &state.base);
-    reply(bindings::load(&target))
+    settings_command(state, move |launcher| {
+        let _lock = launcher.settings_io.lock().unwrap();
+        let target = bindings::resolve_path(&bindings_path, &game_dir, &data_dir, &launcher.base);
+        reply(bindings::load(&target))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn save_bindings(
+#[tauri::command]
+async fn save_bindings(
     state: State<'_, Launcher>,
     bindings_path: PathBuf,
     game_dir: PathBuf,
@@ -332,26 +368,32 @@ fn save_bindings(
     expected: bindings::Source,
     bindings: bindings::Bindings,
 ) -> Reply<bindings::BindingsPayload> {
-    let _lock = settings_write(&state.settings_io)?;
-    reply(bindings::write_resolved(
-        &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
-        |path| bindings::edit(path, &expected, Some(bindings.clone())),
-    ))
+    settings_command(state, move |launcher| {
+        let _lock = settings_write(&launcher.settings_io)?;
+        reply(bindings::write_resolved(
+            &bindings_path, &game_dir, &data_dir, &launcher.base, Some(&expected),
+            |path| bindings::edit(path, &expected, Some(bindings.clone())),
+        ))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn reset_bindings(
+#[tauri::command]
+async fn reset_bindings(
     state: State<'_, Launcher>,
     bindings_path: PathBuf,
     game_dir: PathBuf,
     data_dir: PathBuf,
     expected: bindings::Source,
 ) -> Reply<bindings::BindingsPayload> {
-    let _lock = settings_write(&state.settings_io)?;
-    reply(bindings::write_resolved(
-        &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
-        |path| bindings::edit(path, &expected, None),
-    ))
+    settings_command(state, move |launcher| {
+        let _lock = settings_write(&launcher.settings_io)?;
+        reply(bindings::write_resolved(
+            &bindings_path, &game_dir, &data_dir, &launcher.base, Some(&expected),
+            |path| bindings::edit(path, &expected, None),
+        ))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -472,11 +514,16 @@ async fn import_runtime(
 }
 
 #[tauri::command]
-async fn check_update() -> Reply<updater::UpdateInfo> {
+async fn check_update(state: State<'_, Launcher>) -> Reply<updater::UpdateInfo> {
     platform::authorize_update()?;
-    async_runtime::spawn_blocking(|| reply(updater::check()))
-        .await
-        .map_err(|error| error.to_string())?
+    let base = state.base.clone();
+    async_runtime::spawn_blocking(move || {
+        let mut info = reply(updater::check())?;
+        updater::apply_installed_version(&mut info, &base);
+        Ok(info)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -580,26 +627,45 @@ async fn pc_tuning_processes() -> Reply<Vec<pctuning::TuneProcess>> {
     Ok(result)
 }
 
-#[tauri::command(async)]
-fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSource> {
-    pcsetup::find_saves(&data_dir, extra.as_deref())
+#[tauri::command]
+async fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSource> {
+    async_runtime::spawn_blocking(move || pcsetup::find_saves(&data_dir, extra.as_deref()))
+        .await
+        .unwrap_or_default()
 }
 
-#[tauri::command(async)]
-fn open_link(name: String) -> Reply<()> {
-    reply((|| {
-        let url = COMMUNITY_LINKS
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, url)| *url)
-            .context("Unknown link")?;
-        platform::open(url.as_ref())
-    })())
+#[tauri::command]
+async fn open_link(name: String) -> Reply<()> {
+    async_runtime::spawn_blocking(move || {
+        reply((|| {
+            let url = COMMUNITY_LINKS
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, url)| *url)
+                .context("Unknown link")?;
+            platform::open(url.as_ref())
+        })())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
-#[tauri::command(async)]
-fn list_mods(config: Config) -> mods::ModList {
-    mods::list(&config)
+async fn mods_command<T, F>(state: State<'_, Launcher>, change: F) -> Reply<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Launcher) -> Reply<T> + Send + 'static,
+{
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || change(&state))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn list_mods(config: Config) -> mods::ModList {
+    async_runtime::spawn_blocking(move || mods::list(&config))
+        .await
+        .unwrap_or_default()
 }
 
 // Serialize changes with Play, shader preparation, save imports and updates.
@@ -612,51 +678,67 @@ fn change_mod<T>(state: &Launcher, change: impl FnOnce() -> Result<T>) -> Reply<
     reply(change())
 }
 
-#[tauri::command(async)]
-fn check_mods_dir(config: Config, path: PathBuf) -> Reply<PathBuf> {
-    reply(mods::validate_extra_dir(&config, &path))
+#[tauri::command]
+async fn check_mods_dir(config: Config, path: PathBuf) -> Reply<PathBuf> {
+    async_runtime::spawn_blocking(move || reply(mods::validate_extra_dir(&config, &path)))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
-#[tauri::command(async)]
-fn toggle_mod(state: State<'_, Launcher>, config: Config, path: PathBuf, enabled: bool) -> Reply<PathBuf> {
-    change_mod(&state, || mods::set_enabled(&config, &path, enabled))
+#[tauri::command]
+async fn toggle_mod(state: State<'_, Launcher>, config: Config, path: PathBuf, enabled: bool) -> Reply<PathBuf> {
+    mods_command(state, move |launcher| {
+        change_mod(launcher, || mods::set_enabled(&config, &path, enabled))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn toggle_vise(state: State<'_, Launcher>, config: Config, enabled: bool) -> Reply<()> {
-    change_mod(&state, || mods::set_vise_enabled(&config, enabled))
+#[tauri::command]
+async fn toggle_vise(state: State<'_, Launcher>, config: Config, enabled: bool) -> Reply<()> {
+    mods_command(state, move |launcher| {
+        change_mod(launcher, || mods::set_vise_enabled(&config, enabled))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn toggle_vise_item(state: State<'_, Launcher>, config: Config, kind: String, name: String, enabled: bool) -> Reply<()> {
-    change_mod(&state, || mods::set_vise_item_enabled(&config, &kind, &name, enabled))
+#[tauri::command]
+async fn toggle_vise_item(state: State<'_, Launcher>, config: Config, kind: String, name: String, enabled: bool) -> Reply<()> {
+    mods_command(state, move |launcher| {
+        change_mod(launcher, || mods::set_vise_item_enabled(&config, &kind, &name, enabled))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn open_mods_folder(state: State<'_, Launcher>, config: Config, kind: String) -> Reply<()> {
-    let dir = {
-        let _settings = settings_write(&state.settings_io)?;
-        reply(mods::open_target(&config, &kind))? // May create the folder.
-    };
-    reply(open_directory(&dir))
+#[tauri::command]
+async fn open_mods_folder(state: State<'_, Launcher>, config: Config, kind: String) -> Reply<()> {
+    mods_command(state, move |launcher| {
+        let dir = {
+            let _settings = settings_write(&launcher.settings_io)?;
+            reply(mods::open_target(&config, &kind))? // May create the folder.
+        };
+        reply(open_directory(&dir))
+    })
+    .await
 }
 
 fn open_directory(path: &Path) -> Result<()> {
     platform::open(path.as_os_str())
 }
 
-#[tauri::command(async)]
-fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
-    let logs = state.base.join("logs");
-    if !logs.is_dir() {
-        let _settings = settings_write(&state.settings_io)?;
-        reply(fs::create_dir_all(&logs).context("Creating the logs folder"))?;
-    }
-    reply(open_directory(&logs))
+#[tauri::command]
+async fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
+    settings_command(state, move |launcher| {
+        let logs = launcher.base.join("logs");
+        if !logs.is_dir() {
+            let _settings = settings_write(&launcher.settings_io)?;
+            reply(fs::create_dir_all(&logs).context("Creating the logs folder"))?;
+        }
+        reply(open_directory(&logs))
+    })
+    .await
 }
 
-#[tauri::command(async)]
-fn open_cache(path: PathBuf) -> Reply<()> {
+fn open_cache_dir(path: &Path) -> Reply<()> {
     reply((|| {
         validate_path("cacheDir", &path)?;
         ensure!(path.is_dir(), "The cache folder does not exist yet. Prepare shaders first.");
@@ -664,13 +746,20 @@ fn open_cache(path: PathBuf) -> Reply<()> {
     })())
 }
 
+#[tauri::command]
+async fn open_cache(path: PathBuf) -> Reply<()> {
+    async_runtime::spawn_blocking(move || open_cache_dir(&path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[test]
 fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
     let temp = tempfile::tempdir().unwrap();
     let missing = temp.path().join("missing");
-    assert!(open_cache(missing.clone()).is_err());
+    assert!(open_cache_dir(&missing).is_err());
     assert!(!missing.exists());
-    assert!(open_cache(PathBuf::from(".")).is_err());
+    assert!(open_cache_dir(&PathBuf::from(".")).is_err());
 }
 
 /// The build's identity (`build.rs`), kept in the executable as

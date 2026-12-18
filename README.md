@@ -281,6 +281,7 @@ State is saved before every change (snapshot in `%LOCALAPPDATA%\ViceCry\pc-tunin
 - The **F9 panel** shows the actual render resolution; **F10 → Picture** adjusts performance overlay size, FOV and effects.
 - **Ultrawide** (VI-Ultrawide by outcome) for 21:9/32:9, a **Mods folder**, **first-person FOV** (title 1.0.2.1), native keyboard/mouse support, DualSense via SDL3.
 - **Preload**: `vicecry.exe preload --all` warms the shader and pipeline caches before the first start.
+- **Latency guard** (default on): frame generation no longer lets generated pictures queue up behind each other. A software frame warp rotates every presented picture toward the newest latched mouse/stick input at present time (HUD stays sharp; where NVIDIA's Reflex 2 plugin works, it is used instead), fresh look input shortens the picture schedule, a late picture is skipped instead of shown, the swap chain holds at most one frame when generation is on, and the generated count steps down automatically whenever the card cannot keep the pacing — fewer, fresher frames beat a stale queue. Turn it off with `frame_warp=0` in `settings.ini`.
 
 ## Documentation
 

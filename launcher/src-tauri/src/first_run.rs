@@ -23,8 +23,14 @@ pub async fn inspect_game_dir(path: PathBuf) -> Reply<Option<String>> {
         .map_err(|e| e.to_string())?
 }
 
-#[tauri::command(async)]
-pub(crate) fn resolve_game_path(path: PathBuf) -> Reply<(PathBuf, PathBuf)> {
+#[tauri::command]
+pub(crate) async fn resolve_game_path(path: PathBuf) -> Reply<(PathBuf, PathBuf)> {
+    tauri::async_runtime::spawn_blocking(move || resolve(path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn resolve(path: PathBuf) -> Reply<(PathBuf, PathBuf)> {
     #[cfg(target_os = "linux")]
     {
         let file = reply(crate::platform::Environment::capture().game(&path))?;
@@ -40,7 +46,7 @@ pub(crate) fn resolve_game_path(path: PathBuf) -> Reply<(PathBuf, PathBuf)> {
 }
 
 fn inspect(path: &Path) -> Reply<Option<String>> {
-    let (folder, file) = resolve_game_path(path.to_owned())?;
+    let (folder, file) = resolve(path.to_owned())?;
     Ok(image_version(&file).or_else(|| manifest_version(&folder)))
 }
 

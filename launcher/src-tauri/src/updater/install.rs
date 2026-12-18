@@ -120,7 +120,7 @@ fn linked(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
-fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+pub(super) fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(m) => {
             ensure!(
@@ -206,7 +206,7 @@ impl Change<'_> {
 // A failed install or retired shader leaves a vacant path. Never overwrite
 // a file another process has put there in the meantime.
 #[cfg(windows)]
-fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
+pub(super) fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
     use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
     // SAFETY: both paths are owned, nul-terminated strings for the entire call.
     unsafe {
@@ -219,7 +219,7 @@ fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
+pub(super) fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
     fs::hard_link(from, to)?;
     fs::remove_file(from)?;
     Ok(())
