@@ -1623,4 +1623,13 @@ export default {
   "{0} · {1} video memory": "{0} · {1} 顯示記憶體",
   "VICECRY Core (vicecry.exe)": "VICECRY 核心（vicecry.exe）",
   "ViceCry by VortexAI": "VortexAI 出品：ViceCry",
+  "VRAM Budget": "顯示記憶體預算",
+  "The most video memory the game may use. Pick a preset or drag the slider; the lowest is 3 GB — below it textures, render targets and frame generation no longer fit. Quality stays where it is: the engine thins idle texture copies, streams smarter and smooths frame pacing instead of lowering detail. Auto uses the card's own memory.": "遊戲可佔用的最大顯示記憶體。可在選單中選擇，或拖曳滑桿；最低為 3 GB——再低的話，貼圖、繪製目標與影格生成將無法容納。畫質維持不變：引擎會精簡閒置的貼圖副本、更聰明地串流，並平順影格節奏，而不是降低細節。Auto 使用顯卡自身的記憶體。",
+  "Lower values sharpen textures but may cause shimmer. A VRAM Budget defaults this to the gentle auto-soft bound; a value here wins.": "數值越低貼圖越銳利，但可能出現閃爍。設定顯示記憶體預算後預設採用溫和的自動軟性界限；手動填入的值優先套用。",
+  "Boost applied: Series S, full in-game quality (no texture, lighting, shadow or crowd reductions), 3 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented in busy areas.": "Boost 已套用：Series S，遊戲內完整畫質（不降低貼圖、光照、陰影或人群），保留桌面餘量的 3 GB 顯示記憶體預算，40 FPS 上限，NVIDIA 上啟用 DLSS Performance + 影格生成 2x + Reflex Boost（其他顯卡用 FSR）。目標是在熱鬧區域也維持 15–20 FPS 內部繪製、30–40 FPS 呈現影格率。",
+  "One click for a 4 GB card: Series S profile, full in-game quality — no texture, lighting, shadow, crowd or traffic reductions — 3 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented, also in busy areas.": "為 4 GB 顯卡準備的一鍵設定：Series S 設定檔，遊戲內完整畫質——不降低貼圖、光照、陰影、人群或車流——保留桌面餘量的 3 GB 顯示記憶體預算，40 FPS 上限，NVIDIA 上啟用 DLSS Performance + 影格生成 2x + Reflex Boost（其他顯卡用 FSR）。目標是在熱鬧區域也維持 15–20 FPS 內部繪製、30–40 FPS 呈現影格率。",
+  "Auto — the card’s own memory": "自動 — 使用顯卡自身記憶體",
+  "VRAM Budget slider": "顯示記憶體預算滑桿",
+  "3 GB minimum": "最低 3 GB",
+  "the card’s memory": "顯卡記憶體",
 } satisfies Record<string, string>

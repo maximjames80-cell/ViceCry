@@ -3,7 +3,7 @@ import type { DiagnosticLogLine, DiagnosticStatus } from './api/diagnostics'
 import { listenForProcessStatus } from './api/launcherShell'
 import { fovSetting, percentageKeys, titleSwitchOff } from './controls'
 import { setNotice } from './feedback'
-import { setLanguage, t } from './i18n'
+import { prefetchLocale, setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
 import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
 import { editShortcut, setAnimationsPreference, setWindowPreference } from './pages/settings-launcher-rows'
@@ -54,7 +54,7 @@ import {
 } from './palette'
 import { changePath, pickPath, refreshReady } from './paths'
 import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
-import { el, formatTimestamp } from './render'
+import { el, formatTimestamp, syncVramControlInPlace } from './render'
 import { beginPreparation, finishPreparation } from './preparation'
 import { applyUiScale, writeUiScale } from './scale'
 import {
@@ -92,7 +92,17 @@ import {
 } from './types'
 import { navigationIndex } from './ui'
 import { provideStateReader } from './sound'
-import { mountSplash, notifySplashReady } from './splash'
+import {
+  armBootWatchdog,
+  installGlobalErrorHandlers,
+  showFailsafe,
+} from './failsafe'
+import {
+  isShellMounted,
+  localizeSplash,
+  mountSplash,
+  notifyShellMounted,
+} from './splash'
 import { updateTitlebarStatus } from './titlebar'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -244,6 +254,10 @@ function wireEvents(): void {
     } else if (target.dataset.setting) {
       saveTitleSetting(target.dataset.setting, target.value)
       refreshSettingsViewPreservingFocus()
+    } else if (target.dataset.vramSlider && target instanceof HTMLInputElement) {
+      // The drag ended: write the budget (the launch command reads it from
+      // the saved config) and redraw so the row's modified state shows.
+      handleLaunchInput(target, target.dataset.vramSlider as keyof LaunchOptions)
     } else if (target.dataset.option) {
       handleLaunchInput(target, target.dataset.option as keyof LaunchOptions)
     } else if (handleBindingChange(target)) {
@@ -289,6 +303,15 @@ function wireEvents(): void {
       } else if (key === 'gamma') {
         saveTitleSetting(key, String(idx), undefined, 180)
         syncSliderInPlace(key)
+      }
+    } else if (target.dataset.vramSlider && target instanceof HTMLInputElement) {
+      // Live while dragging: the whole control moves as one (readout, fill,
+      // preset select) and the value lands in the config; the save itself
+      // happens on release, in the change event, not on every tick.
+      const mb = target.valueAsNumber
+      if (Number.isFinite(mb)) {
+        state.config.launch.cardBudget = mb
+        syncVramControlInPlace(target.dataset.vramSlider, mb)
       }
     } else if (handleBindingRange(target)) {
       syncSettingsCounts()
@@ -486,8 +509,20 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
 }
 
 async function main(): Promise<void> {
-  // Quick play can already be running or finishing as the UI opens.
+  // Quick play can already be running or finishing as the UI opens. The
+  // subscription must exist before bootstrap consumes the hidden owner's
+  // snapshot, so it is awaited first. A rejected channel (a capability the
+  // packaged ACL denies, a broken IPC) must not abort the mount: the UI still
+  // opens and the failure becomes a notice-line warning, never an empty
+  // window.
+  const bootWarnings: unknown[] = []
   const deliverStartupStatus = await listenForProcessStatus(handleProcessStatus)
+    .catch((error: unknown) => {
+      bootWarnings.push(error)
+      return (snapshot: DiagnosticStatus | null) => {
+        if (snapshot) handleProcessStatus(snapshot)
+      }
+    })
   state.boot = await invoke<Bootstrap>('bootstrap')
   state.config = state.boot.config.linux ? structuredClone(state.boot.config) : state.boot.config
   state.config.rememberWindowState ??= true
@@ -500,17 +535,22 @@ async function main(): Promise<void> {
     await resolvePendingImport(app)
   }
   mountShell()
+  localizeSplash()
   state.definitions = new Map(state.boot.definitions.map(def => [def.key, def]))
 
   await Promise.all([
     listen<DiagnosticLogLine[]>('process-log', ({ payload }) => {
       for (const line of payload) ingestLogMetrics(line)
       appendLogs(payload, formatTimestamp())
+    }).catch((error: unknown) => {
+      bootWarnings.push(error)
     }),
     listen<RuntimeProgress>('runtime-progress', ({ payload }) => {
       state.runtimeProgress = payload
       updateTopbarLiveChip()
       if (state.tab === 'System') drawRuntimeProgress()
+    }).catch((error: unknown) => {
+      bootWarnings.push(error)
     }),
     listen<UpdateProgress>('update-progress', ({ payload }) => {
       state.updateProgress = payload
@@ -518,12 +558,16 @@ async function main(): Promise<void> {
       // installer out again; only true silence lets it fire.
       state.updateProgressAt = Date.now()
       drawUpdateUi()
+    }).catch((error: unknown) => {
+      bootWarnings.push(error)
     }),
   ])
 
   applyThemeToDocument(state.config.theme)
   wireEvents()
   renderPane()
+  // From here the splash may dissolve: real UI is behind it.
+  notifyShellMounted()
   void syncWindowMaxState()
   void applyUiScale()
   window.addEventListener('resize', () => {
@@ -531,6 +575,10 @@ async function main(): Promise<void> {
     void applyUiScale()
   })
 
+  if (bootWarnings.length) {
+    const detail = bootWarnings.map(w => w instanceof Error ? w.message : String(w)).join('\n')
+    setNotice('A live status channel failed to start; progress displays may not refresh.\n' + detail, true)
+  }
   if (state.boot.notice) {
     setNotice(state.boot.notice + '\n' + state.boot.configPath, true)
   }
@@ -574,13 +622,25 @@ async function detectHardware(): Promise<void> {
 
 provideStateReader(() => state)
 mountSplash()
+installGlobalErrorHandlers()
+armBootWatchdog()
+prefetchLocale()
+
+// The static splash painted the moment the webview showed. Tell the backend
+// to retire the native pre-splash window (record-time first paint) after one
+// real frame, so the intro hands over seamlessly instead of duplicating.
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  void invoke('splash_takeover').catch(() => {})
+}))
 
 void main()
   .catch(error => {
-    if (!el('notice')) mountShell()
-    setNotice(error, true)
+    // A shell that exists shows the failure in its notice; without a shell
+    // the failsafe card paints instead — never an empty window.
+    if (!isShellMounted()) showFailsafe(error)
+    else setNotice(error, true)
   })
   .finally(() => {
-    notifySplashReady()
+    if (isShellMounted()) notifyShellMounted()
     updateTitlebarStatus()
   })

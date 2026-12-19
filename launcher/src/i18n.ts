@@ -70,6 +70,19 @@ export async function setLanguage(value: string, system: string | null): Promise
   return preference
 }
 
+/**
+ * Warm the most likely locale chunk while the splash covers the screen.
+ * Dynamic imports are cached, so the later setLanguage resolves instantly
+ * instead of paying the fetch during the boot sequence.
+ */
+export function prefetchLocale(): void {
+  try {
+    void catalogs[systemLocale(navigator.languages)]()
+  } catch {
+    // Best effort: setLanguage still loads on demand if this fails.
+  }
+}
+
 export function getLanguage(): Locale {
   return language
 }

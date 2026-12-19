@@ -14,6 +14,9 @@ pub(crate) use hardware::detect;
 pub(crate) use legacy_config::{accept, candidate, prior, ready};
 pub(crate) use paths::*;
 pub(crate) use runner::*;
+// No native pre-splash on Linux: the webview paints the intro directly.
+pub(crate) fn show_presplash(_play: bool) {}
+pub(crate) fn close_presplash() {}
 use std::{path::Path, process::Command};
 pub(crate) fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     Command::new(path)

@@ -1583,4 +1583,13 @@ export default {
   "{0} · {1} video memory": "{0} · {1} 显存",
   "VICECRY Core (vicecry.exe)": "VICECRY 核心（vicecry.exe）",
   "ViceCry by VortexAI": "VortexAI 出品：ViceCry",
+  "VRAM Budget": "显存预算",
+  "The most video memory the game may use. Pick a preset or drag the slider; the lowest is 3 GB — below it textures, render targets and frame generation no longer fit. Quality stays where it is: the engine thins idle texture copies, streams smarter and smooths frame pacing instead of lowering detail. Auto uses the card's own memory.": "游戏可占用的最大显存。可在下拉菜单中选择，或拖动滑块；最低为 3 GB——再低的话，纹理、渲染目标和帧生成将无法容纳。画质保持不变：引擎会精简闲置的纹理副本、更聪明地流送，并平滑帧节奏，而不是降低细节。Auto 使用显卡自身的显存。",
+  "Lower values sharpen textures but may cause shimmer. A VRAM Budget defaults this to the gentle auto-soft bound; a value here wins.": "数值越低纹理越锐利，但可能出现闪烁。设置显存预算后默认采用温和的自动软界限；手动填写的值优先生效。",
+  "Boost applied: Series S, full in-game quality (no texture, lighting, shadow or crowd reductions), 3 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented in busy areas.": "Boost 已应用：Series S，游戏内完整画质（不降低纹理、光照、阴影或人群），保留桌面余量的 3 GB 显存预算，40 FPS 上限，NVIDIA 上启用 DLSS Performance + 帧生成 2x + Reflex Boost（其他显卡用 FSR）。目标是在繁忙地区也保持 15–20 FPS 内部渲染、30–40 FPS 呈现帧率。",
+  "One click for a 4 GB card: Series S profile, full in-game quality — no texture, lighting, shadow, crowd or traffic reductions — 3 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented, also in busy areas.": "为 4 GB 显卡准备的一键设置：Series S 配置，游戏内完整画质——不降低纹理、光照、阴影、人群或车流——保留桌面余量的 3 GB 显存预算，40 FPS 上限，NVIDIA 上启用 DLSS Performance + 帧生成 2x + Reflex Boost（其他显卡用 FSR）。目标是在繁忙地区也保持 15–20 FPS 内部渲染、30–40 FPS 呈现帧率。",
+  "Auto — the card’s own memory": "自动 — 使用显卡自身显存",
+  "VRAM Budget slider": "显存预算滑块",
+  "3 GB minimum": "最低 3 GB",
+  "the card’s memory": "显卡显存",
 } satisfies Record<string, string>

@@ -1,9 +1,21 @@
-## What changed
+<!-- Thanks for the pull request. Please label it (pr-fix, pr-feature, pr-performance,
+pr-diagnostics, pr-refactor, pr-docs or pr-tests, plus the area labels), or put the label
+in the title, like [pr-fix]. -->
 
-Describe the problem and link the issue or report, if any.
+Fixes #
 
-## How to verify
+## What it changes
 
-Give the steps to reproduce the problem, what changed after the fix, and which checks you ran. Mention anything you couldn't test.
+<!-- What was wrong, and what this does about it. -->
 
-For rendering or performance changes, include the scene, GPU, settings and before/after evidence. Note any shader or pipeline cache impact.
+## How it was tested
+
+- GPU and profile (Series X or S, resolution, DLSS, frame generation, ray tracing):
+- Before:
+- After:
+- For shader changes, the wave sizes tested (32 and/or 64 lanes):
+- `cargo test` passed for the crates it touches: yes / no
+
+## Checked for overlap
+
+- [ ] I searched the open pull requests for the same issue and for the files this touches. Related: #

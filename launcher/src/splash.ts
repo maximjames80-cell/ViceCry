@@ -1,13 +1,20 @@
 /* ============================================================================
  * VICECRY Launcher — Intro Splash
  * ----------------------------------------------------------------------------
- * A fullscreen branded intro shown while the shell boots behind it:
- *   - the ViceCry emblem and wordmark animate in, a shimmer bar loads,
- *   - a click or any keypress skips straight into the launcher,
- *   - once the app signals readiness the splash dissolves into the UI.
+ * The splash exists twice by design:
+ *   - index.html ships a static copy (styled by /splash.css) so the intro
+ *     paints the instant the webview shows, before any JavaScript runs,
+ *   - this module adopts that node, wires skip handling and version polling,
+ *     and removes it only when something real is behind it.
+ *
+ * Dismissal is readiness-gated: a click or any keypress skips the rest of the
+ * entrance animation, but never dismisses into an empty window. When the
+ * shell is not on screen yet the splash holds a "preparing" state and
+ * dissolves the moment the shell — or the failsafe error card — is mounted.
+ *
  * When the user's animation preference is off (html[data-animations='off'])
- * the CSS kill-switch in style.css freezes every splash animation, and the
- * module dismisses it statically after a short beat instead of animating.
+ * the CSS kill-switch freezes every splash animation, and the module
+ * dismisses it statically after a short beat instead of animating.
  * ============================================================================ */
 
 import { t } from './i18n'
@@ -23,10 +30,16 @@ const VERSION_POLLS = 20
 const WORDMARK = 'VICECRY'
 
 let splash: HTMLElement | null = null
-let appReady = false
+let shellMounted = false
 let entranceDone = false
+let skipRequested = false
 let dismissed = false
 let skipKey: ((event: KeyboardEvent) => void) | null = null
+
+/** Pure gate: the splash may only leave when something real is behind it. */
+function splashDismissAllowed(shellReady: boolean, userDone: boolean, gone: boolean): boolean {
+  return shellReady && userDone && !gone
+}
 
 function emblemSvg(): string {
   return `<svg viewBox="0 0 96 96" aria-hidden="true" focusable="false">
@@ -84,8 +97,13 @@ function skipListener(): void {
   skipKey = null
 }
 
+function hint(text: string): void {
+  const node = splash?.querySelector<HTMLElement>('.splash-hint')
+  if (node) node.textContent = text
+}
+
 function tryDismiss(): void {
-  if (!appReady || !entranceDone || dismissed) return
+  if (!splashDismissAllowed(shellMounted, entranceDone, dismissed)) return
   dismiss()
 }
 
@@ -108,27 +126,42 @@ function dismiss(): void {
   }
 }
 
+function requestSkip(): void {
+  if (dismissed) return
+  skipRequested = true
+  entranceDone = true
+  if (shellMounted) {
+    tryDismiss()
+    return
+  }
+  // Nothing to dissolve into yet. Hold the splash in its preparing state
+  // instead of revealing an empty window, and dismiss as soon as the shell
+  // (or the failsafe card) reports itself mounted.
+  splash?.classList.add('is-waiting')
+  hint(t('Preparing…'))
+}
+
 function mountSplash(): void {
-  if (splash || typeof document === 'undefined' || document.getElementById('splash')) return
-  const node = document.createElement('div')
-  node.id = 'splash'
-  node.className = 'splash'
-  node.setAttribute('role', 'button')
-  node.setAttribute('aria-label', 'ViceCry')
-  node.innerHTML = splashHtml()
+  if (splash || typeof document === 'undefined') return
+  // Adopt the static splash shipped in index.html when it is there; only
+  // build one from scratch when it is missing (raw dev page, tests).
+  let node = document.getElementById('splash')
+  if (node && !node.classList.contains('splash')) node = null
+  if (!node) {
+    node = document.createElement('div')
+    node.id = 'splash'
+    node.className = 'splash'
+    node.setAttribute('role', 'button')
+    node.setAttribute('aria-label', 'ViceCry')
+    node.innerHTML = splashHtml()
+    document.body.appendChild(node)
+  }
   node.addEventListener('pointerdown', () => {
     // The pointerdown also unlocks the audio context (capture listener in sound.ts).
-    entranceDone = true
-    appReady = true
-    dismiss()
+    requestSkip()
   })
-  skipKey = () => {
-    entranceDone = true
-    appReady = true
-    dismiss()
-  }
+  skipKey = () => requestSkip()
   window.addEventListener('keydown', skipKey, true)
-  document.body.appendChild(node)
   document.documentElement.setAttribute('data-splash', 'active')
   splash = node
   pollVersion()
@@ -138,10 +171,22 @@ function mountSplash(): void {
   }, ENTRANCE_MS)
 }
 
-/** Called by main.ts once the shell has mounted (or failed visibly). */
-function notifySplashReady(): void {
-  appReady = true
+/** Marks the shell (or failsafe card) as on screen and dismisses if due. */
+function notifyShellMounted(): void {
+  shellMounted = true
   tryDismiss()
 }
 
-export { mountSplash, notifySplashReady }
+function isShellMounted(): boolean {
+  return shellMounted
+}
+
+/** Re-render the localized texts once the language is known. */
+function localizeSplash(): void {
+  if (!splash || dismissed) return
+  hint(t(skipRequested ? 'Preparing…' : 'Click to start'))
+  const by = splash.querySelector<HTMLElement>('.splash-by')
+  if (by) by.textContent = t('by VortexAI')
+}
+
+export { isShellMounted, localizeSplash, mountSplash, notifyShellMounted, splashDismissAllowed }

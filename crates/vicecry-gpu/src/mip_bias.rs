@@ -71,10 +71,43 @@ pub(crate) fn parse(value: &str) -> Mode {
     }
 }
 
-/// The mode configured by `VICECRY_MIP_BIAS` at startup.
+/// The mode configured by `VICECRY_MIP_BIAS` at startup. Unset: `auto-soft`
+/// while a card-memory budget is named (`VICTORY_VRAM_BUDGET_MB`, the
+/// launcher's VRAM Budget), off as before without one. A budgeted run renders
+/// a smaller scene for the upscaler, and without a bias its texture LOD chain
+/// is sampled at the display's rate: distant and fine detail shimmers and
+/// flickers. The soft bound (`log2(render/display)`, NVIDIA Programming Guide
+/// 3.5's `DlssMipLevelBias` without its extra `- 1.0`, Intel's XeSS and AMD's
+/// FSR formula) is the conservative one: it keeps the minification chain
+/// sampled one mip coarser than the native ratio asks, which calms the
+/// shimmer without visibly softening near textures, and it goes back to
+/// nothing wherever the upscaler is off. A value of the switch, of course,
+/// decides as before.
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| std::env::var(SWITCH).map_or(Mode::Off, |v| parse(&v)))
+    *MODE.get_or_init(|| {
+        match std::env::var(SWITCH).ok().as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => parse(v),
+            None => {
+                let budgeted = std::env::var("VICTORY_VRAM_BUDGET_MB")
+                    .is_ok_and(|v| !v.trim().is_empty());
+                if budgeted {
+                    tracing::info!(
+                        "textures: VICECRY_MIP_BIAS is auto-soft while a VRAM budget is set (the smaller scene \
+                         samples its mip chain at the display's rate and shimmers otherwise; set the switch to \
+                         change it)"
+                    );
+                }
+                default_mode(budgeted)
+            }
+        }
+    })
+}
+
+/// The mode where the switch names nothing: `auto-soft` for a budgeted run
+/// (see [`mode`]), off as before without a budget. On its own for a test.
+fn default_mode(budgeted: bool) -> Mode {
+    if budgeted { Mode::AutoSoft } else { Mode::Off }
 }
 
 /// Updates the render-to-display width ratio used by `VICECRY_MIP_BIAS=auto`
@@ -267,6 +300,16 @@ mod tests {
         assert_eq!(parse("-1.5"), Mode::Offset(-1.5));
         assert_eq!(parse("0.5"), Mode::Offset(0.5));
         assert_eq!(parse("-99"), Mode::Offset(-MAX_OFFSET));
+    }
+
+    #[test]
+    fn without_a_switch_a_budget_names_the_soft_default() {
+        // The launcher's VRAM Budget (`VICTORY_VRAM_BUDGET_MB`) turns the
+        // soft bias on for its run; without one nothing changes.
+        assert_eq!(default_mode(true), Mode::AutoSoft);
+        assert_eq!(default_mode(false), Mode::Off);
+        // A budget whose value is empty counts as none of it.
+        assert_eq!(parse("  "), Mode::Off);
     }
 
     #[test]

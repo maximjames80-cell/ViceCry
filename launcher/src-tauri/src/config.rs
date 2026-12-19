@@ -75,6 +75,11 @@ mod ds_input {
     }
 }
 
+/// The VRAM Budget's lowest selectable value, in MiB (3 GB): below it the
+/// texture residency, the render targets and the frame-generation reserve no
+/// longer fit in any useful shape, so nothing below is offered or accepted.
+pub const VRAM_BUDGET_MIN_MB: u64 = 3072;
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LaunchOptions {
@@ -302,6 +307,21 @@ impl Config {
                 if clamped != config.launch.subrender_workers {
                     config.launch.subrender_workers = clamped;
                     dirty = true;
+                }
+                // The VRAM Budget's floor: 3 GB. Below that the texture
+                // residency, the render targets and the frame-generation
+                // reserve no longer fit in any useful shape, so the slider
+                // and the presets never offer it, and an old config or a
+                // hand-edited one is raised to it (a `dirty` save writes the
+                // raised value back, so the UI and the file agree). A cap
+                // above the card's own memory is harmless: the engine takes
+                // the smaller of the two (`smallcard::own_memory`), and a
+                // bigger card is allowed a bigger budget.
+                if let Some(mb) = config.launch.card_budget {
+                    if mb != 0 && mb < VRAM_BUDGET_MIN_MB {
+                        config.launch.card_budget = Some(VRAM_BUDGET_MIN_MB);
+                        dirty = true;
+                    }
                 }
                 if config.launch.rt != "hardware" {
                     config.launch.rt = "hardware".into();
@@ -749,6 +769,45 @@ mod tests {
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
         );
+    }
+
+    #[test]
+    fn a_vram_budget_below_three_gib_is_raised_when_the_config_is_read() {
+        // The slider and the presets never offer less than 3 GB; a config
+        // that names less (an old file, a hand edit) is raised and written
+        // back, so the UI and the file agree.
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = Config::initial(dir.path());
+        saved.launch.card_budget = Some(2048);
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            serde_json::to_vec_pretty(&saved).unwrap(),
+        )
+        .unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.launch.card_budget, Some(VRAM_BUDGET_MIN_MB));
+        assert_eq!(
+            Config::load(dir.path()).unwrap(),
+            loaded,
+            "the raised value is saved: reading it again is stable"
+        );
+        // A budget at the floor, and Auto (None), stand.
+        let mut at_floor = Config::initial(dir.path());
+        at_floor.launch.card_budget = Some(VRAM_BUDGET_MIN_MB);
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            serde_json::to_vec_pretty(&at_floor).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.card_budget, Some(VRAM_BUDGET_MIN_MB));
+        let mut auto = Config::initial(dir.path());
+        auto.launch.card_budget = None;
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            serde_json::to_vec_pretty(&auto).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.card_budget, None);
     }
 
     #[cfg(windows)]

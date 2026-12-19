@@ -64,7 +64,7 @@ export const pathFields: PathFieldMeta[] = [
   },
 ]
 
-export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'dll'
+export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'dll' | 'vram'
 
 export interface LaunchFieldMeta {
   key: keyof LaunchOptions
@@ -90,6 +90,12 @@ export const launchFields: LaunchFieldMeta[] = [
       ['series-s', 'Series S'],
       ['series-x', 'Series X'],
     ],
+  },
+  {
+    key: 'cardBudget',
+    label: 'VRAM Budget',
+    description: 'The most video memory the game may use. Pick a preset or drag the slider; the lowest is 3 GB — below it textures, render targets and frame generation no longer fit. Quality stays where it is: the engine thins idle texture copies, streams smarter and smooths frame pacing instead of lowering detail. Auto uses the card\'s own memory.',
+    control: 'vram',
   },
   {
     key: 'useMfgUnlocker',
@@ -274,27 +280,9 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'mipBias',
     label: 'Texture Mip Bias',
-    description: 'Lower values sharpen textures but may cause shimmer.',
+    description: 'Lower values sharpen textures but may cause shimmer. A VRAM Budget defaults this to the gentle auto-soft bound; a value here wins.',
     control: 'decimal',
     placeholder: 'Auto',
-  },
-  {
-    key: 'streamBudget',
-    label: 'Stream Budget',
-    description: '',
-    control: 'integer',
-    min: 1,
-    placeholder: 'Default',
-    unit: 'MB',
-  },
-  {
-    key: 'cardBudget',
-    label: 'Video memory limit',
-    description: '',
-    control: 'integer',
-    min: 1,
-    placeholder: 'Default',
-    unit: 'MB',
   },
   {
     key: 'keptMipsMb',
@@ -512,6 +500,9 @@ export const upscalingTabFields: string[] = [
 export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'vicecryExe', 'dataDir', 'cacheDir', 'bindings']
 
+/** The VRAM Budget row (Settings → Quality & World), ahead of the world detail rows. */
+export const vramBudgetFields: string[] = ['cardBudget']
+
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
   'dlssPreset',
@@ -523,8 +514,6 @@ export const advancedEngineFields: string[] = [
   'gpuCrashDiagnostics',
   'subrenderWorkers',
   'mipBias',
-  'streamBudget',
-  'cardBudget',
   'keptMipsMb',
   'dstorageCacheGb',
   'scaling_mode',

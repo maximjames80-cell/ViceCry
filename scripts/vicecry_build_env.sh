@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# VICECRY release build environment (sandbox helper, not part of the repo).
+# Sources this file, then calls the build steps. Usage:
+#   source scripts/vicecry_build_env.sh && build_runtime && build_launcher
+# The build ID is the identity both executables must carry
+# (`VICECRY-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`), set once for the run.
+
+export REPO=/home/z/my-project/work/vicecry
+export TOOLS=/home/z/my-project/work/tools
+export LLVM_BIN="$TOOLS/root/usr/lib/llvm-19/bin"
+export NSISDIR="$TOOLS/root/usr/share/nsis"
+export MAKENSIS="$TOOLS/root/usr/bin/makensis"
+export DXC="$TOOLS/dxc/bin/dxc"
+export PATH="$HOME/.cargo/bin:$LLVM_BIN:$HOME/.npm-global/bin:$PATH"
+export RUSTUP_TOOLCHAIN=1.98.1
+
+# One identity per run: 12 hex chars (a content-derived stand-in for the
+# commit prefix) plus the UTC build timestamp, matching the release
+# script's `<commit12>-<yyyyMMddHHmmss>` format.
+vicecry_default_build_id() {
+  local stamp hash
+  stamp=$(date -u +%Y%m%d%H%M%S)
+  hash=$( (cd "$REPO" && find . -path ./target -prune -o \
+      -path ./launcher/src-tauri/target -prune -o -path ./launcher/node_modules -prune -o \
+      -path ./launcher/dist -prune -o -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.json' \
+      -o -name '*.hlsl' -o -name '*.hlsli' -o -name '*.views' -o -name '*.interface' \
+      -o -name '*.cbvs' -o -name '*.srvs' -o -name '*.tsrvs' -o -name '*.tuavs' -o -name '*.md' \) -print0 \
+      | sort -z | xargs -0 sha256sum | sha256sum) | cut -c1-12)
+  echo "${hash}-${stamp}"
+}
+
+export VICECRY_BUILD_ID="${VICECRY_BUILD_ID:-$(vicecry_default_build_id)}"
+# The layer's F3/version panel shows the frozen release tag.
+export VICTORY_BUILD_NAME="v1.2.0"
+
+# 3 GB sandbox: thin LTO with one codegen unit keeps the published
+# optimization level inside the memory budget.
+export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-thin}
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+export RUSTFLAGS="-C target-cpu=x86-64-v3"
+
+build_runtime() {
+  (cd "$REPO" && cargo xwin build --release --locked -p vicecry \
+    --target x86_64-pc-windows-msvc)
+}
+
+build_launcher() {
+  (cd "$REPO/launcher" && pnpm install --frozen-lockfile && pnpm run build) || return 1
+  (cd "$REPO/launcher/src-tauri" && \
+    RUSTFLAGS="" cargo xwin build --release --locked \
+    --target x86_64-pc-windows-msvc)
+}

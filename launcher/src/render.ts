@@ -468,6 +468,95 @@ function launchChoiceLabel(label: string): string {
   return label === 'Native input' && getLanguage() === 'en' ? 'Native' : t(label)
 }
 
+/** The VRAM Budget's lowest selectable value, matching the engine's floor. */
+export const VRAM_BUDGET_MIN_MB = 3072
+/** The budget slider steps in 128 MB quanta (the engine plans in 128 MB bands). */
+const VRAM_BUDGET_STEP_MB = 128
+/** The widest budget the control offers without a detected card. */
+const VRAM_BUDGET_DEFAULT_MAX_MB = 4096
+
+/** The card's own memory, in whole 128 MB bands, at least 4 GB and at most 8 GB
+ * (beyond that a budget names nothing this port can use — Auto covers it): what
+ * `Auto` means and where the slider's top end is. */
+function vramBudgetMaxMb(): number {
+  const bytes = state.hardware?.vramBytes ?? 0
+  const detected = bytes > 0 ? Math.floor(bytes / (1 << 20) / VRAM_BUDGET_STEP_MB) * VRAM_BUDGET_STEP_MB : 0
+  return Math.max(VRAM_BUDGET_DEFAULT_MAX_MB, Math.min(detected, 8192))
+}
+
+/** The GB text of a budget in MiB: `3.0 GB`, `3.25 GB`. */
+function vramBudgetText(mb: number): string {
+  return `${(mb / 1024).toFixed(2).replace(/\.?0+$/, '')} GB`
+}
+
+/** The preset select's options, 3.0 GB up to the slider's top end: every
+ * slider step, so a slider position always has its preset to show. */
+function vramBudgetPresets(maxMb: number): [number, string][] {
+  const presets: [number, string][] = []
+  for (let mb = VRAM_BUDGET_MIN_MB; mb <= maxMb; mb += VRAM_BUDGET_STEP_MB) {
+    presets.push([mb, vramBudgetText(mb)])
+  }
+  if (!presets.length || presets[presets.length - 1]![0] !== maxMb) {
+    presets.push([maxMb, vramBudgetText(maxMb)])
+  }
+  return presets
+}
+
+/** The VRAM Budget control: a preset select and a slider over the same value,
+ * synced both ways, with the card's own memory as the top end and 3 GB as the
+ * floor. `null` is Auto — no cap, the card decides. */
+function renderVramBudgetControl(key: string, budget: number | null, disabled: boolean): string {
+  const maxMb = vramBudgetMaxMb()
+  const clamped = budget == null ? null : Math.min(Math.max(budget, VRAM_BUDGET_MIN_MB), maxMb)
+  const sliderMb = clamped ?? maxMb
+  const fill = ((sliderMb - VRAM_BUDGET_MIN_MB) / (maxMb - VRAM_BUDGET_MIN_MB)) * 100
+  const presets = vramBudgetPresets(maxMb)
+  return `
+    <div class="vram-control" data-vram-control="${esc(key)}">
+      <div class="select-wrap vram-presets">
+        <select id="option-${esc(key)}" class="select-native" data-option="${esc(key)}" aria-label="${tx('VRAM Budget')}"${disabled ? ' disabled' : ''}>
+          <option value=""${budget == null ? ' selected' : ''}>${esc(t('Auto — the card’s own memory'))}</option>
+          ${presets.map(([mb, label]) => `<option value="${mb}"${clamped === mb ? ' selected' : ''}>${esc(label)}</option>`).join('')}
+        </select>
+        <span class="select-chevron">${icons.chevron}</span>
+      </div>
+      <div class="vram-slider-row">
+        <input type="range" class="slider-input vram-slider" data-vram-slider="${esc(key)}"
+          min="${VRAM_BUDGET_MIN_MB}" max="${maxMb}" step="${VRAM_BUDGET_STEP_MB}" value="${sliderMb}"
+          style="--fill:${fill.toFixed(1)}%" aria-label="${tx('VRAM Budget slider')}"
+          aria-valuetext="${esc(budget == null ? t('Auto') : vramBudgetText(sliderMb))}"${disabled ? ' disabled' : ''}>
+        <span class="vram-readout${budget == null ? ' is-auto' : ''}" id="vram-readout-${esc(key)}">${esc(budget == null ? t('Auto') : vramBudgetText(sliderMb))}</span>
+      </div>
+      <span class="vram-scale" aria-hidden="true">
+        <span>${tx('3 GB minimum')}</span>
+        <span>${tx('the card’s memory')}</span>
+      </span>
+    </div>`
+}
+
+/** Brings the mounted VRAM Budget control to `mb` (`null`: Auto) without a
+ * re-render: the slider, its fill, the readout and the preset select move
+ * together, so a drag and a preset choice stay one control. */
+function syncVramControlInPlace(key: string, mb: number | null): void {
+  const control = document.querySelector<HTMLElement>(`.vram-control[data-vram-control="${CSS.escape(key)}"]`)
+  if (!control) return
+  const maxMb = vramBudgetMaxMb()
+  const sliderMb = mb == null ? maxMb : Math.min(Math.max(mb, VRAM_BUDGET_MIN_MB), maxMb)
+  const slider = control.querySelector<HTMLInputElement>('.vram-slider')
+  if (slider) {
+    slider.value = String(sliderMb)
+    slider.style.setProperty('--fill', `${(((sliderMb - VRAM_BUDGET_MIN_MB) / (maxMb - VRAM_BUDGET_MIN_MB)) * 100).toFixed(1)}%`)
+    slider.setAttribute('aria-valuetext', mb == null ? t('Auto') : vramBudgetText(sliderMb))
+  }
+  const readout = el('vram-readout-' + key)
+  if (readout) {
+    readout.textContent = mb == null ? t('Auto') : vramBudgetText(sliderMb)
+    readout.classList.toggle('is-auto', mb == null)
+  }
+  const select = control.querySelector<HTMLSelectElement>('select[data-option]')
+  if (select) select.value = mb == null ? '' : String(sliderMb)
+}
+
 function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   const id = field.control === 'dll' ? 'path-mfgUnlocker' : 'option-' + field.key
   const val = state.config.launch[field.key]
@@ -536,6 +625,9 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       </div>`
   } else if (field.control === 'toggle') {
     controlHtml = renderSwitch('option', field.key, field.label, Boolean(val), dim.disabled)
+  } else if (field.control === 'vram') {
+    cellClass += ' wide'
+    controlHtml = renderVramBudgetControl(field.key, typeof val === 'number' ? val : null, dim.disabled)
   } else {
     cellClass += ' num-cell'
     controlHtml = `
@@ -686,5 +778,9 @@ export {
   runtimeNote,
   selectedRuntimes,
   settingValue,
+  syncVramControlInPlace,
   tx,
+  vramBudgetMaxMb,
+  vramBudgetPresets,
+  vramBudgetText,
 }

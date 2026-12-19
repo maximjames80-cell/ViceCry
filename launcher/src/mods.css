@@ -1,38 +1,124 @@
+/* ============================================================================
+ * VICECRY launcher — Mods page
+ * ----------------------------------------------------------------------------
+ * The page is one card per mod source (the game's native folder, the extra
+ * folder, VISE with its plugins and scripts): a folder chip with its path,
+ * then one switch row per mod file. The rows mirror the settings rows but
+ * live inside cards, and a conflicting or shadowed file says so in its note.
+ * Every colour comes from the theme tokens, so all presets keep working.
+ * ============================================================================ */
+
 .mods-page {
-  display: grid;
-  gap: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr);
 }
-.mods-page .card { min-width: 0; }
-.mod-head, .mod-row, .mod-folder, .mod-buttons {
+
+/* The folder chip: title and its path, with the open action on the right. */
+.mod-folder {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
 }
-.mod-head, .mod-folder { flex-wrap: wrap; }
-.mod-head > :first-child, .mod-folder > div { flex: 1 1 200px; min-width: 0; }
-.mod-head { padding-block: 12px; }
-.mod-head:first-child { padding-block-start: 0; }
-.mod-head p, .mod-folder p { margin: 0; line-height: 1.5; }
-.mod-folder, .mod-row {
-  min-height: 48px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
+
+.mod-folder:first-child {
+  padding-top: 0;
 }
-.mod-folder { background: var(--surface); border-radius: var(--r); }
-.mod-row { cursor: pointer; }
-.mod-row:has(input:disabled) { cursor: default; }
-.mod-row:has(input:enabled):hover, .mod-row:focus-within { background: var(--surface-hover); }
-.mod-row > span:first-child, .mod-path, .mod-warning { overflow-wrap: anywhere; min-width: 0; }
-.mod-row > .switch, .mod-buttons, .mods-page .btn { flex-shrink: 0; }
-.mod-path, .mod-row small { display: block; margin-block-start: 4px; font-size: 12px; color: var(--fg-muted); }
-.mod-row:first-child { font-size: 15px; font-weight: 700; }
-.mod-warning { padding: 10px 12px; border-inline-start: 3px solid var(--warn); }
-.mod-warning summary { cursor: pointer; }
-.mod-buttons { flex-wrap: wrap; }
-@media (max-width: 580px) {
-  .mod-head, .mod-folder { align-items: flex-start; gap: 8px; }
-  .mod-row, .mod-folder { padding-inline: 6px; }
+
+.mod-folder > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mod-folder strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.mod-path {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  user-select: text;
+}
+
+/* One mod: its name (and note) left, its switch right. */
+.mod-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.mod-row:last-of-type {
+  border-bottom: 0;
+}
+
+.mod-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mod-row bdi {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.mod-row small {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+.mod-row small:not(:empty) {
+  color: var(--warn);
+}
+
+.mod-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mod-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mod-warning {
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* A switch inside a mod row sits where the settings rows put theirs. */
+.mod-row .switch {
+  flex: none;
 }

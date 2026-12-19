@@ -23,7 +23,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
 import './system.css'
-import { mountTuningCard, renderBoostCard, renderPcTuning, refreshTuning, resetTuningFetch, runTuningAction } from './pctuning'
+import { mountTuningCard, renderBoostCard, renderPcTuning, resetTuningFetch, runTuningAction } from './pctuning'
 
 function renderRuntimeBadgeHtml(status: string): string {
   if (state.runtimeLoading) return tx('Checking…')

@@ -1,6 +1,8 @@
 pub(crate) mod lease;
 pub(crate) mod instance;
 pub(crate) mod shortcut;
+pub(crate) mod presplash;
+pub(crate) use presplash::{close_presplash, show_presplash};
 mod desktop;
 pub(crate) use desktop::{open, startup_error};
 pub(crate) mod checks;

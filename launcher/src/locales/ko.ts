@@ -1599,4 +1599,13 @@ export default {
   "{0} · {1} video memory": "{0} · 비디오 메모리 {1}",
   "VICECRY Core (vicecry.exe)": "VICECRY 코어 (vicecry.exe)",
   "ViceCry by VortexAI": "VortexAI의 ViceCry",
+  "VRAM Budget": "VRAM 예산",
+  "The most video memory the game may use. Pick a preset or drag the slider; the lowest is 3 GB — below it textures, render targets and frame generation no longer fit. Quality stays where it is: the engine thins idle texture copies, streams smarter and smooths frame pacing instead of lowering detail. Auto uses the card's own memory.": "게임이 사용할 수 있는 최대 비디오 메모리. 프리셋을 고르거나 슬라이더를 끌거나 하세요. 최소값은 3 GB이며 그 아래로는 텝스처, 렌더 대상, 프레임 생성이 더 이상 들어가지 않습니다. 품질은 그대로입니다. 엔진은 사용하지 않는 텝스처 사본을 줄이고, 스트리밍을 더 똑똑하고, 세부 낮추기 대신 프레임 페이싱을 다듬니다. Auto는 카드 자체 메모리를 사용합니다.",
+  "Lower values sharpen textures but may cause shimmer. A VRAM Budget defaults this to the gentle auto-soft bound; a value here wins.": "값이 낮을수록 텝스처가 선명해지지만 깜빅임이 생길 수 있습니다. VRAM 예산은 부드러운 자동 한도를 기본으로 하며, 직접 입력한 값이 우선합니다.",
+  "Boost applied: Series S, full in-game quality (no texture, lighting, shadow or crowd reductions), 3 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented in busy areas.": "부스트 적용됨: Series S, 게임 내 전체 품질(텝스처·조명·그림자·군중 감소 없음), 데스크킱 여유를 둘 3 GB 비디오 메모리 예산, 40 FPS 제한, NVIDIA에서 DLSS Performance + 프레임 생성 2x + Reflex Boost(그 외 FSR). 홥잡한 지역에서도 안정적인 내부 15–20 FPS와 화면 30–40 FPS를 목표로 합니다.",
+  "One click for a 4 GB card: Series S profile, full in-game quality — no texture, lighting, shadow, crowd or traffic reductions — 3 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented, also in busy areas.": "4 GB 카드용 원클릭: Series S 프로필, 게임 내 전체 품질 — 텝스처·조명·그림자·군중·교통량 감소 없음 — 데스크킱 여유를 둘 3 GB 비디오 메모리 예산, 40 FPS 제한, NVIDIA에서 DLSS Performance + 프레임 생성 2x + Reflex Boost(그 외 FSR). 홥잡한 지역에서도 안정적인 내부 15–20 FPS와 화면 30–40 FPS를 목표로 합니다.",
+  "Auto — the card’s own memory": "자동 — 카드 자체 메모리",
+  "VRAM Budget slider": "VRAM 예산 슬라이더",
+  "3 GB minimum": "최소 3 GB",
+  "the card’s memory": "카드 메모리",
 } satisfies Record<string, string>

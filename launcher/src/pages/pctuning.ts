@@ -13,13 +13,14 @@ import { views } from '../views'
 // modular UI. The Boost preset targets a 4 GB card (RTX 3050 Ti) WITHOUT
 // touching in-game quality: full textures, full lighting/shadow/reflection
 // quality, full crowd and traffic density. Every lever it pulls is
-// presentation- or memory-side only: DLSS + Frame Generation, a 2.75 GB
-// residency budget that leaves the Windows desktop and the launcher's own
-// webview ~512 MB of video memory (a starved desktop compositor is what
-// ghosts the launcher window while the game runs), plus the quality-neutral
-// streaming/pacing flags the launcher injects for ≤4 GB cards. Frame rate is
-// capped at 40 with 2x generation so a busy scene holds the presented 30–40
-// FPS while the internal render stays at 15–20 or better.
+// presentation- or memory-side only: DLSS + Frame Generation, the 3 GB
+// residency budget (the VRAM Budget's own floor) that leaves the Windows
+// desktop and the launcher's own webview ~512 MB of video memory (a starved
+// desktop compositor is what ghosts the launcher window while the game runs),
+// plus the quality-neutral streaming/pacing flags the launcher injects for
+// ≤4 GB cards. Frame rate is capped at 40 with 2x generation so a busy scene
+// holds the presented 30–40 FPS while the internal render stays at 15–20 or
+// better.
 
 async function applyBoost(): Promise<void> {
   state.setupBusy = 'boost'
@@ -27,11 +28,13 @@ async function applyBoost(): Promise<void> {
   try {
     const nvidia = isNvidiaGpu()
     state.config.launch.console = 'series-s'
-    // 2816 MB instead of 3072: on a 4 GB card (~3.3 GB usable) this keeps
-    // ~512 MB for the desktop compositor and the launcher webview. A starved
-    // compositor is what made the launcher window freeze while the game ran,
-    // and spilled video memory is what tanked frame pacing in crowded areas.
-    state.config.launch.cardBudget = 2816
+    // The VRAM Budget's own floor: 3 GB. On a 4 GB card (~3.3 GB usable) this
+    // keeps ~512 MB for the desktop compositor and the launcher webview. A
+    // starved compositor is what made the launcher window freeze while the
+    // game ran, and spilled video memory is what tanked frame pacing in
+    // crowded areas. (It was 2.75 GB once; 3 GB is the lowest the slider
+    // offers, and the engine's texture line is sized for it.)
+    state.config.launch.cardBudget = 3072
     if (nvidia) {
       // The 3050 Ti needs the unlocker for DLSS Frame Generation.
       state.config.launch.useMfgUnlocker = true
@@ -62,7 +65,7 @@ async function applyBoost(): Promise<void> {
     }
     await flushSettingWrites(tx('ViceCry Boost'))
     await saveConfig(t('ViceCry Boost applied'))
-    setNotice(tx('Boost applied: Series S, full in-game quality (no texture, lighting, shadow or crowd reductions), 2.75 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented in busy areas.'))
+    setNotice(tx('Boost applied: Series S, full in-game quality (no texture, lighting, shadow or crowd reductions), 3 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented in busy areas.'))
   } catch (error) {
     setNotice(error, true)
   } finally {
@@ -72,7 +75,7 @@ async function applyBoost(): Promise<void> {
 }
 
 export function renderBoostCard(): string {
-  const boostActive = state.config.launch.console === 'series-s' && state.config.launch.cardBudget === 2816
+  const boostActive = state.config.launch.console === 'series-s' && state.config.launch.cardBudget === 3072
   return `
     <section class="runtimes-header-bar" aria-label="${tx('ViceCry Boost')}">
       <div class="runtimes-summary">
@@ -83,7 +86,7 @@ export function renderBoostCard(): string {
             <span>${boostActive ? t('Preset set') : t('Not applied')}</span>
           </span>
         </div>
-        <p class="runtime-detail">${tx('One click for a 4 GB card: Series S profile, full in-game quality — no texture, lighting, shadow, crowd or traffic reductions — 2.75 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented, also in busy areas.')}</p>
+        <p class="runtime-detail">${tx('One click for a 4 GB card: Series S profile, full in-game quality — no texture, lighting, shadow, crowd or traffic reductions — 3 GB video memory budget with desktop headroom, 40 FPS cap, DLSS Performance + Frame Generation 2x + Reflex Boost on NVIDIA (FSR elsewhere). Targets a stable 15–20 FPS internal render and 30–40 FPS presented, also in busy areas.')}</p>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn primary" data-action="boost-apply"${state.setupBusy ? ' disabled' : ''}>

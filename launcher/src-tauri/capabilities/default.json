@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "VICECRY launcher webview permissions. Without this capability file every plugin command (event listen, window minimize/maximize/close, zoom, folder picker) is rejected by the ACL and the interface cannot start.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:webview:allow-set-webview-zoom",
+    "dialog:default"
+  ]
+}

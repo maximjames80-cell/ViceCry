@@ -92,8 +92,12 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   if (target instanceof HTMLInputElement) {
     if (target.type === 'checkbox') value = target.checked
     else if (target.type === 'number') value = target.value === '' ? null : target.valueAsNumber
+    else if (target.type === 'range') value = target.value === '' ? null : target.valueAsNumber
   } else if (key === 'subrenderWorkers') {
     value = Number(target.value)
+  } else if (field?.control === 'vram') {
+    // The preset select: '' is Auto (no cap), a number is MiB.
+    value = target.value === '' ? null : Number(target.value)
   }
   if (
     typeof value === 'number' &&

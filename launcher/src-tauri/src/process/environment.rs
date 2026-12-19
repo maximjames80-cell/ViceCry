@@ -477,13 +477,18 @@ pub(super) fn build(
             .env("VICECRY_RECORD_PRIORITY", "1")
             .env("VICECRY_TEXTURE_AT_CACHE", "1")
             .env("VICECRY_EARLY_DEPTH_RECOVER", "1")
-            // Small-card busy-area guard: on 13 GB hosts the game plus the
-            // launcher webview run close to the commit limit. When free
-            // system RAM dips below this floor the runtime skips new
-            // *optional* host copies, which keeps Windows out of the
-            // pagefile during crowded scenes. Rendered quality is untouched
-            // (optional copies only, and the gate reopens automatically).
             .env("VICECRY_HOST_RAM_FLOOR_MB", "512");
+        // Texture shimmer and flicker at the budget's smaller internal scene:
+        // the mip chain sampled at the display's rate shimmers (the engine
+        // defaults VICECRY_MIP_BIAS to auto-soft for a budgeted run), and the
+        // title's own anisotropic sample counts no longer cover the deeper
+        // minification chain. An 8x minimum on the samplers that already pay
+        // for anisotropic filtering calms the shimmer; point, bilinear and
+        // comparison samplers are untouched. A value the player set by hand
+        // wins: not a managed key, and only set when none is inherited.
+        if ctx.inherited("VICECRY_ANISO").is_none() {
+            child.env("VICECRY_ANISO", "8");
+        }
     }
 
     if kind == Kind::Shaders {
@@ -491,13 +496,11 @@ pub(super) fn build(
     }
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);
-    for (flag, value) in [
-        ("--stream-budget", launch.stream_budget),
-        ("--card-budget", launch.card_budget),
-    ] {
-        if let Some(value) = value {
-            child.arg(flag).arg(value.to_string());
-        }
+    // The VRAM Budget (Settings -> Quality & World): a `--card-budget` the
+    // engine's run command names (`VICTORY_VRAM_BUDGET_MB` inside it), or no
+    // flag and the card's own memory when the slider says Auto.
+    if let Some(value) = launch.card_budget {
+        child.arg("--card-budget").arg(value.to_string());
     }
     child.arg("--");
     if launch.skip_intro {

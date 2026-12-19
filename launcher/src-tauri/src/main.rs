@@ -768,21 +768,39 @@ fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
 static BUILD_ID: &str = concat!("VICECRY-BUILD-ID:", env!("VICECRY_BUILD_ID"), ";");
 
 fn startup_failure(app: &AppHandle, error: anyhow::Error) {
+    platform::close_presplash();
     let message = format!("{error:#}");
     eprintln!("{message}");
     platform::startup_error(app, message);
 }
 
+/// The webview intro splash has painted (one real frame); retire the native
+/// pre-splash window so the HTML intro takes over seamlessly. Fire-and-forget:
+/// it must never delay or block the interface on either side.
+#[tauri::command]
+async fn splash_takeover() -> Reply<()> {
+    platform::close_presplash();
+    Ok(())
+}
+
 fn setup_launcher(app: &AppHandle) -> Result<()> {
     let base = platform::base_dir(&shortcut::launcher_path(app)?, || Ok(app.path().app_config_dir()?))?;
-    // The version stamp travels with the package; keep the data folder's copy
-    // current so the version the UI shows always matches what was downloaded.
-    updater::write_version_stamp(&base);
-    app.manage(Launcher::new(base));
+    app.manage(Launcher::new(base.clone()));
     instance::enter(app)?;
-    if platform::UPDATES { updater::cleanup_old_launcher(); }
     let play = std::env::args_os().nth(1).is_some_and(|arg| arg == quick_play::ARG);
-    quick_play::start(app, play)
+    // Paint first, clean up later: the window and its splash show while the
+    // version stamp and stale-binary housekeeping run on a side thread,
+    // instead of delaying the first frame. Both only affect later runs, so
+    // racing them against bootstrap is harmless (bootstrap falls back to the
+    // compiled version until the stamp lands).
+    let started = quick_play::start(app, play);
+    std::thread::spawn(move || {
+        updater::write_version_stamp(&base);
+        if platform::UPDATES {
+            updater::cleanup_old_launcher();
+        }
+    });
+    started
 }
 
 fn main() {
@@ -797,6 +815,12 @@ fn main() {
         "VICECRY-SOURCE:", env!("VICECRY_SOURCE_COMMIT"), ":", env!("CARGO_PKG_VERSION"), ";"
     ));
     std::hint::black_box(BUILD_ID);
+    // Record-time first paint: show the native pre-splash BEFORE the webview
+    // exists (WebView2 init is the slowest part of a cold start). A quick-play
+    // start stays hidden, so no pre-splash there. The frontend retires it via
+    // the splash_takeover command once the HTML intro is on screen.
+    let play_start = std::env::args_os().nth(1).is_some_and(|arg| arg == quick_play::ARG);
+    platform::show_presplash(play_start);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -815,6 +839,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            splash_takeover,
             platform::check_setup,
             platform::install_compiler_ipc,
             platform::import_launcher_settings,
