@@ -90,11 +90,21 @@ fi
 # Check before linux_path resolves links. A redirected log must not
 # truncate an unrelated file or block launch on a pipe.
 if [[ ${VICECRY_LOG_FILE:-} == /* && ( -L $VICECRY_LOG_FILE || ( -e $VICECRY_LOG_FILE && ! -f $VICECRY_LOG_FILE ) ) ]]; then
-    printf 'Skipping non-regular VICECRY log: %s\n' "$VICECRY_LOG_FILE" >&2
+    printf 'Skipping non-regular ViceCry log: %s\n' "$VICECRY_LOG_FILE" >&2
     export VICECRY_LOG_FILE=
 fi
 if ((!print_env)) && [[ -n ${VICECRY_LOG_FILE:-} ]]; then
-    printf 'VICECRY log: %s\n' "$VICECRY_LOG_FILE" >&2
+    printf 'ViceCry log: %s\n' "$VICECRY_LOG_FILE" >&2
+fi
+# Match the desktop launcher's FSR search order for direct and legacy launches.
+# An explicit override (including an empty value) always wins.
+if [[ ! -v VICECRY_FSR_PATH ]]; then
+    fsr_loader=amd_fidelityfx_loader_dx12.dll
+    if [[ -f $bin/fsr/$fsr_loader ]]; then
+        export VICECRY_FSR_PATH="$bin/fsr"
+    elif [[ -n $game_dir && -f $game_dir/bin/fsr/$fsr_loader ]]; then
+        export VICECRY_FSR_PATH="$game_dir/bin/fsr"
+    fi
 fi
 # Explicit optional runtime folders, bindings and logs use Windows paths
 # inside the CLI. Keep already translated Windows overrides intact.

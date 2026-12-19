@@ -2,8 +2,8 @@ use super::*;
 
 const HOST: &str = "2026-12-12T10:41:33.655710Z ERROR vicecry_gpu::host: host device: no D3D12 device; command lists will not run error=Fehler (0x887E0003)";
 const SDK: &str = "Error: The D3D12 SDK version configuration of the host exe is invalid.";
-const INIT: &str = "Error: VICECRY could not initialize Direct3D 12 (0x80004005).";
-const BARRIERS: &str = "Error: VICECRY requires Direct3D 12 enhanced barriers (0x887A0004).";
+const INIT: &str = "Error: ViceCry could not initialize Direct3D 12 (0x80004005).";
+const BARRIERS: &str = "Error: ViceCry requires Direct3D 12 enhanced barriers (0x887A0004).";
 const PIECES: &str = "Error: no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound";
 const THROW: &str =
     "vicecry: unhandled exception 0xe06d7363 at KERNELBASE.dll+0xc56ca (C++ .J = 0x887e0003 thrown)";
@@ -523,9 +523,9 @@ fn breakpoint_hints_require_the_actual_game_fault_site() {
 #[test]
 fn crash_record_is_scoped_to_this_process_and_launch() {
     let log = format!(
-        "unix time 17, process 42\nlarp: panic on thread \"worker\": os error 1455\n\
-         unix time 19, process 42\nlarp: unhandled exception 0xc000001d at vicecry.exe+0x28589f\n{}\
-         unix time 20, process 142\nlarp: host GPU failure: device removed\n",
+        "unix time 17, process 42\nvicecry: panic on thread \"worker\": os error 1455\n\
+         unix time 19, process 42\nvicecry: unhandled exception 0xc000001d at vicecry.exe+0x28589f\n{}\
+         unix time 20, process 142\nvicecry: host GPU failure: device removed\n",
         "  #1  other.dll+0x1\n".repeat(40)
     );
     let record = latest_crash_record(&log, 42, 18).unwrap();
@@ -545,7 +545,7 @@ fn illegal_instruction_only_reports_a_matching_site() {
     for invalid in [
         String::new(),
         tail.replace("28589f", "xyz"),
-        format!("{tail}\nlarp: unhandled exception 0xc0000005 at other.dll+0x1"),
+        format!("{tail}\nvicecry: unhandled exception 0xc0000005 at other.dll+0x1"),
     ] {
         let text = diagnose_run(Kind::Shaders, code, None, &invalid);
         assert!(
@@ -661,7 +661,7 @@ fn play_removal_uses_only_a_fresh_matching_crash_record_without_a_stderr_fault()
     for later in [
         format!("{current}{BREAK}\n"),
         format!("{current}unix time 20, process 42\n{BREAK}\n  title said: {reset}\n"),
-        format!("{current}unix time 20, process 42\nlarp: panic on thread x\n{GPU_HUNG}\n"),
+        format!("{current}unix time 20, process 42\nvicecry: panic on thread x\n{GPU_HUNG}\n"),
     ] {
         assert_eq!(diagnose(&later, &[]), generic);
     }
@@ -686,7 +686,7 @@ fn fast_fail_needs_evidence_before_identifying_a_cause() {
     let code = Some(0xC000_0409_u32 as i32);
     for exit in [code, Some(101)] {
         let text = diagnose_run(Kind::Play, exit, panic, "");
-        assert!(text.contains("internal VICECRY error") && text.contains("mips.rs:42"));
+        assert!(text.contains("internal ViceCry error") && text.contains("mips.rs:42"));
         let pagefile = diagnose_run(
             Kind::Play,
             exit,
@@ -702,7 +702,7 @@ fn fast_fail_needs_evidence_before_identifying_a_cause() {
             panic,
             "vicecry: host GPU failure: device removed",
         );
-        assert!(gpu.contains("GPU failure") && !gpu.contains("internal VICECRY error"));
+        assert!(gpu.contains("GPU failure") && !gpu.contains("internal ViceCry error"));
     }
     let fault = "unhandled exception 0xc0000409 at other.dll+0x1234";
     for text in [
@@ -711,7 +711,7 @@ fn fast_fail_needs_evidence_before_identifying_a_cause() {
         diagnose_run(Kind::Play, Some(0xC000_0005_u32 as i32), panic, ""),
     ] {
         assert!(
-            !text.contains("internal VICECRY error") && !text.contains("VRAM"),
+            !text.contains("internal ViceCry error") && !text.contains("VRAM"),
             "{text}"
         );
     }
@@ -812,7 +812,7 @@ fn import_trap_requires_the_current_childs_crash_header() {
         format!("{stale}unix time 19, process 42\n{IMPORT_TRAP}\n  title said: loading\n");
     assert!(diagnose(&current).contains("libHttpClient.GDK.dll!HCInitialize"));
     let later =
-        format!("{current}unix time 20, process 42\nlarp: panic on thread x\n{IMPORT_TRAP}\n");
+        format!("{current}unix time 20, process 42\nvicecry: panic on thread x\n{IMPORT_TRAP}\n");
     assert!(diagnose(&later).contains("This code alone"));
 }
 
@@ -857,7 +857,7 @@ fn panics_are_not_reported_as_vram_problems() {
         Some(101),
         "panicked at crates\\vicecry-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
     );
-    assert!(text.contains("internal VICECRY error (0x00000065)"));
+    assert!(text.contains("internal ViceCry error (0x00000065)"));
     assert!(text.contains("opt.rs:4211"));
     assert!(!text.contains("VRAM"));
 }

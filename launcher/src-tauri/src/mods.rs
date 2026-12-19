@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModList {
     pub folders: Vec<ModFolder>,
@@ -153,7 +153,7 @@ fn check_dir(dir: &Path) -> Result<bool> {
 
 fn runner(config: &Config) -> Result<&Path> {
     let exe = &config.paths.vicecry_exe;
-    let dir = exe.parent().context("Choose the VICECRY core in Settings → Folders first.")?;
+    let dir = exe.parent().context("Choose the ViceCry core in Settings → Launcher → Folders first.")?;
     ensure!(
         check_dir(dir)?
             && exe

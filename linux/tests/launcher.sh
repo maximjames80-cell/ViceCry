@@ -201,10 +201,10 @@ grep -Fxq "VICECRY_LOG_FILE=$(< "$RECORD.log-path")" "$scratch/preview"
 ln -s "$scratch/other" "$VICECRY_LINUX_CACHE/last-run.log"
 bash "$run" --config 2> "$scratch/notice"
 grep -Fxq '' "$RECORD.log-path"
-grep -Fq 'Skipping non-regular VICECRY log' "$scratch/notice"
+grep -Fq 'Skipping non-regular ViceCry log' "$scratch/notice"
 unlink "$VICECRY_LINUX_CACHE/last-run.log"
 printf keep > "$VICECRY_LINUX_CACHE/last-run.log"
-VICECRY_LOG_FILE= bash "$run" --config 2> "$scratch/notice"
+VICECRY_LOG_FILE='' bash "$run" --config 2> "$scratch/notice"
 grep -Fxq '' "$RECORD.log-path"
 grep -Fxq keep "$VICECRY_LINUX_CACHE/last-run.log"
 [[ $(< "$scratch/notice") != *last-run.log* ]]
@@ -213,6 +213,20 @@ grep -Fxq 'Z:\run\media\deck\My Logs\session.log' "$RECORD.log-path"
 grep -Fq '/run/media/deck/My Logs' "$RECORD.env"
 VICECRY_LOG_FILE='C:\logs\session.log' bash "$run" --config
 grep -Fxq 'C:\logs\session.log' "$RECORD.log-path"
+
+# A direct launch can use either runtime location. Prepare must see the same one.
+fsr_loader=amd_fidelityfx_loader_dx12.dll
+mkdir -p "$game_dir/bin/fsr" "$package/fsr"
+touch "$game_dir/bin/fsr/$fsr_loader"
+env -u VICECRY_FSR_PATH bash "$run" "$game"
+grep -Fxq "Z:${game_dir//\//\\}\\bin\\fsr" "$RECORD.paths"
+touch "$package/fsr/$fsr_loader"
+env -u VICECRY_FSR_PATH bash "$run" "$game"
+grep -Fxq "Z:${package//\//\\}\\fsr" "$RECORD.paths"
+env -u VICECRY_FSR_PATH bash "$run" --prepare balanced "$game"
+grep -Fxq "Z:${package//\//\\}\\fsr" "$RECORD.paths"
+VICECRY_FSR_PATH= bash "$run" "$game"
+[[ -z $(head -n 1 "$RECORD.paths") ]]
 
 # Absolute Linux overrides pass through the same Z: mapping as the game.
 # The paths need not exist for --print-env. No access to /run/media is needed.

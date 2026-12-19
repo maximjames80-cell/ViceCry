@@ -4,10 +4,10 @@
 //! (`super::make`, `Pending::make`) without translating its shaders or
 //! describing its host pipeline (`HostPipeline::new`) to learn that name.
 //!
-//! Ported from LarpCity (`gamingwithhomie69/larpcity` `pipeline/manifest.rs`,
+//! Ported from the upstream fork (`gamingwithhomie69/vicecrycity` `pipeline/manifest.rs`,
 //! GPL-3.0-or-later) and adapted to VICECRY's shader-cache identity and runtime
 //! switches. Per-identity storage adapted from wh0am-i
-//! (upstream change #1314).
+//! (upstream#1314).
 //!
 //! A blob's name is a hash of the host description, which follows from the
 //! title pipeline's key only for one build of everything between them: the
@@ -60,9 +60,18 @@ const RECORD: usize = 32;
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
 const RUNTIME_ONLY: &[&str] = &[
+    // The view-age switch (`texevents`): whether a streamed texture's view
+    // is made ahead and its slot held, or the young ones only counted. It
+    // is read at record time and reaches no pipeline's description, so an
+    // A/B of it keeps the manifest.
+    "VICECRY_VIEW_AGE",
+    // These waits affect command recording only, never the pipeline description.
+    "VICECRY_RTAS_COPY_BARRIER",
     // Profile storage is independent of pipeline descriptions. The actual
     // post-processing settings are hashed separately in identity_now.
     "VICECRY_DATA_DIR",
+    "VICECRY_LOADED_DETILE",
+    "VICECRY_SDL",
     "VICECRY_UPLOAD_ARENA_SHARED",
     "VICECRY_UPLOAD_ARENA_AHEAD",
     "VICECRY_HEAP_GROW_ONE",
@@ -75,10 +84,41 @@ const RUNTIME_ONLY: &[&str] = &[
     "VICECRY_TEXTURE_AT_CACHE",
     "VICECRY_TEXHEAP_FAST_SEARCH",
     "VICECRY_CARD_HEAP_MB",
+    "VICECRY_GEOMETRY_CHUNK_MB",
+    "VICECRY_GEOMETRY_FULLEST_FIRST",
+    "VICECRY_FED_DIRECT",
+    "VICECRY_RT_TRANSIENT_POOL",
+    "VICECRY_RT_COMPACT_SEGREGATE",
+    "VICECRY_RT_SCOPED_BARRIERS",
+    "VICECRY_RT_PREBUILD_MEMO",
+    "VICECRY_INDIRECT_ADAPTIVE_SPLIT",
+    "VICECRY_TEXTURE_ASYNC_UPLOAD",
+    "VICECRY_CARD_PRELUDE",
+    "VICECRY_SAFECOPY_SSE2_CUTOFF",
+    "VICECRY_DSTORAGE_STARVATION_GUARD",
+    "VICECRY_OPUS_AVX2_SILK",
+    "VICECRY_HOT_FLAGS_CACHE",
+    "VICECRY_THIN_BOOST_CAP_STREAMING",
+    "VICECRY_THIN_STEAL_SMALLEST",
+    "VICECRY_THIN_PREFIX_FLUSH",
+    "VICECRY_STAGE_QUICK_META",
+    "VICECRY_COPY_SIMPLE_FAST_WRITE",
+    "VICECRY_COMPACT_TRANSIENT_CACHE",
+    "VICECRY_SWAP_BUFFERS",
+    "VICECRY_BUFFER_SEQ_ISOLATE",
+    "VICECRY_POOL_PACK",
+    "VICECRY_UHD_PACK",
+    "VICECRY_PLACED_UNMAP_EVICT",
+    "VICECRY_EVIDENCE_TELEMETRY",
+    "VICECRY_EVIDENCE_INVENTORY",
+    "VICECRY_EVIDENCE_TEST_SOURCE_FALLBACK",
     "VICECRY_TEX_BLOCK_MB",
     "VICECRY_RECORD_PRIORITY",
     "VICECRY_TITLE_PRIORITY_MAX",
+    "VICECRY_CORES",
+    "VICECRY_AUDIO_CORES",
     "VICECRY_AUDIO_LOGICAL_CAP",
+    "VICECRY_AUDIO_MMCSS",
     "VICECRY_AUDIO_TIMING",
     "VICECRY_MIXER_CADENCE",
     "VICECRY_THIN_PRIORITY",
@@ -86,6 +126,13 @@ const RUNTIME_ONLY: &[&str] = &[
     "VICECRY_THIN_THREADS",
     "VICECRY_THIN_EARLY_PRIORITY",
     "VICECRY_THIN_LARGEST_FIRST",
+    "VICECRY_THIN_STREAM_YIELD",
+    "VICECRY_SL_REFLEX_LIMIT",
+    "VICECRY_SL_REFLEX_MARKERS_OPT",
+    "VICECRY_SL_REFLEX_SLEEP",
+    "VICECRY_D3D12_BG_MODE",
+    "VICECRY_REFLEX_WITH_XEFG",
+    "VICECRY_REFLEX_CPU_SLEEP",
     "VICECRY_THIN_TRACE_MS",
     "VICECRY_PSO_BIND_TRACE_US",
     "VICECRY_PSO_PREBIND",
@@ -94,6 +141,14 @@ const RUNTIME_ONLY: &[&str] = &[
     // Scheduling and input switches do not change a PSO (hodenbaer #1201).
     "VICECRY_PIPELINE_WORKERS",
     "VICECRY_PIPELINE_RECOVERY",
+    // How a submission is split for the queue (`host::sendprep`).
+    "VICECRY_SEND_AS_PREPARED",
+    "VICECRY_SEND_AS_PREPARED_PARTS",
+    "VICECRY_SEND_AS_PREPARED_MIN_WEIGHT",
+    "VICECRY_SEND_AS_PREPARED_MAX_INFLIGHT",
+    "VICECRY_DEFER_CLOSE",
+    "VICECRY_BATCH_DETILE",
+    "VICECRY_SYNC_LOG",
     "VICECRY_NV_COMPILER_PRIO",
     "VICECRY_LAZY_PIPELINES",
     "VICECRY_LAZY_DRAWN_REPLAY",
@@ -103,12 +158,16 @@ const RUNTIME_ONLY: &[&str] = &[
     "VICECRY_HITCH_MS",
     "VICECRY_RR_PREWARM_SR",
     "VICECRY_RR_FRESH_FRAMES",
+    "VICECRY_PREPARE_FORCE_PIPELINES",
     "VICECRY_PRELOAD",
     "VICECRY_KEEP_GRAPHICS_PIPELINES",
     "VICECRY_DRIVER_CACHE_TRIM", "VICECRY_KEEP_MIN_FREE_MB",
     "VICECRY_TILES_AFTER_COPIES", "VICECRY_COMPILER_GUARD",
     // Resource placement and which thread records the same command lists.
-    "VICECRY_SHADOW_SLABS", "VICECRY_COPY_SLAB", "VICECRY_DEFER_LISTS",
+    "VICECRY_PLACE_MOVE", "VICECRY_COPY_ADMIT_RESERVE_MB", "VICECRY_COPY_SLAB_BUDGET", "VICECRY_COPY_SLAB_BINS", "VICECRY_COPY_SLAB_REUSE",
+    "VICECRY_BIND_SPARE_TRIM", "VICECRY_IDLE_INDIRECT_CAP_MB",
+    "VICECRY_ASYNC_CLOSE", "VICECRY_CBV_SCRATCH_REUSE", "VICECRY_SECONDARY_MIP_BIAS",
+    "VICECRY_SHADOW_SLABS", "VICECRY_COPY_SLAB", "VICECRY_DEFER_LISTS", "VICECRY_ALLOCATOR_RESETS",
     "VICECRY_KEEP_DRAWN_PIPELINES",
     "VICECRY_KEEP_WORLD_LOAD",
     "VICECRY_KEPT_MIPS_MB",
@@ -144,17 +203,31 @@ const RUNTIME_ONLY: &[&str] = &[
     "VICECRY_SUBMIT_AHEAD",
     "VICECRY_HIDE_PIPELINE_BANNER",
     "VICECRY_GAME_LANGUAGE",
+    "VICECRY_WEATHER",
     "VICECRY_WEATHER_FIX",
+    "VICECRY_RAIN_FIX",
     "VICECRY_VSYNC",
     "VICECRY_NO_TEARING",
     "VICECRY_PERF_OVERLAY",
     "VICECRY_PANEL_SCALE",
+    "VICECRY_HDR_PAPER_WHITE",
+    "VICECRY_HDR_MAX_NITS",
+    "VICECRY_HDR_REFRESH",
     "VICECRY_OVERLAY_THEME",
+    "VICECRY_SHARPENING",
+    "VICECRY_SHARPENER",
+    "VICECRY_SHARPEN_RCAS_TILE",
     "VICECRY_DLSS_PRESET",
     "VICECRY_XESS_FG",
     // Frame pacing and memory reporting do not change pipeline descriptions.
     "VICECRY_FRAME_RATE",
+    "VICECRY_FRAME_CATCH_UP",
+    "VICECRY_FLIP_REBASE",
+    "VICECRY_PRESENT_MAX_INFLIGHT",
     "VICECRY_MEM_LOG",
+    "VICECRY_INSTANCE_LIST_GUARD",
+    "VICECRY_RECORD_POOL",
+    "VICECRY_NR_DIRECT_LEGACY",
     // Input and prompts. Keep these exact so an unrelated new switch
     // still participates in the identity by default.
     "VICECRY_MOUSE_RAW_THREAD",
@@ -178,12 +251,26 @@ const RUNTIME_ONLY: &[&str] = &[
     "VICECRY_ARENA_KEEP",
     "VICECRY_SUBRENDER_WORKERS",
     "VICECRY_ASYNC_COMPUTE",
+    "VICECRY_ASYNC_PRELUDE_SPLIT",
+    "VICECRY_CARD_CLOCK",
     "VICECRY_HEAP_DIRECT",
+    "VICECRY_HEAP_SCATTER",
+    "VICECRY_HEAP_GAP",
+    "VICECRY_DSTORAGE_STORE_ZLIB",
+    "VICECRY_DSTORAGE_ZLIB_CAP_MB",
+    "VICECRY_INFLATE",
+    "VICECRY_DSTORAGE_CACHE_CHECK",
+    "VICECRY_STAGED_MEMO",
+    "VICECRY_TRANSIENT_TABLE_CACHE",
+    "VICECRY_BUNDLE_RECORD_CACHE",
+    "VICECRY_DSP_SIMD",
     "VICECRY_OBJECT_DIRECT",
     "VICECRY_BARRIER_MERGE",
     "VICECRY_TRANSITION_RUNS",
     "VICECRY_COALESCE_LIST_BARRIERS",
+    "VICECRY_COALESCE_MIXED_BARRIERS",
     "VICECRY_STRIPED_SWEEP",
+    "VICECRY_VIEW_STRIPES",
     "VICECRY_UPLOAD_TAILS",
     "VICECRY_SHED_DXIL",
     "VICECRY_COMPACT_TEXTURES",
@@ -197,7 +284,35 @@ const RUNTIME_ONLY: &[&str] = &[
     "VICECRY_ALIAS_OWN",
     "VICECRY_ALIAS_WHOLE",
     "VICECRY_ALIAS_SHARE_MIN",
+    // SDK discovery paths do not change the title's pipeline descriptions.
+    "VICECRY_DLSS_PATH",
+    "VICECRY_FSR_PATH",
+    "VICECRY_XESS_PATH",
     "VICECRY_LATEWARP_PATH",
+    // CPU scheduling, audio, streaming and promoted-stage cache knobs.
+    "VICECRY_DISABLE_ECOQOS",
+    "VICECRY_PROMOTED_STAGE_CACHE",
+    "VICECRY_HEAP_PASS_DEFER_WAIT",
+    "VICECRY_ENTRY_BUSY_DIRECT",
+    "VICECRY_TEXEVENT_THREADS",
+    "VICECRY_XMA_SIMD",
+    "VICECRY_SUBRENDER_LPT",
+    "VICECRY_SUBRENDER_FAST_POP",
+    "VICECRY_SUBRENDER_A2_FIRST",
+    "VICECRY_SUBRENDER_BOOST_PRIORITY",
+    "VICECRY_LPT_HOIST_DEP",
+    "VICECRY_LPT_DYNAMIC_POP",
+    "VICECRY_LIGHTING_SPLIT",
+    "VICECRY_LIGHTING_SPLIT_3WAY",
+    "VICECRY_LIGHTING_SPLIT_4WAY",
+    "VICECRY_LIGHTING_3WAY_SYNC",
+    "VICECRY_LIGHTING_BOOST",
+    "VICECRY_LIGHTING_PROF",
+    "VICECRY_P11_SPLIT",
+    "VICECRY_RT_PHASE_BOOST",
+    "VICECRY_RT_COMPACT_PREBUILT",
+    "VICECRY_RT_COMPACT_MOST",
+    "VICECRY_RT_SLAB_HEAPS",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["VICECRY_PRELOAD_", "VICECRY_LOG_", "VICECRY_FRAME_WARP"];
@@ -268,6 +383,7 @@ pub(crate) static MISMATCHED: AtomicU64 = AtomicU64::new(0);
 type Entries = HashMap<[u8; 16], [u8; 16]>;
 
 struct Loaded {
+    generation: u64,
     mode: Mode,
     path: PathBuf,
     identity: [u8; IDENTITY],
@@ -306,11 +422,21 @@ pub(crate) fn load() {
         return;
     };
     let began = std::time::Instant::now();
+    if crate::host::host().is_none() || !crate::shader_cache::check_warm_index() {
+        return;
+    }
+    let generation = vicecry_shader::emit::settings_generation();
     let Some(identity) = identity_now(dir) else { return };
     let (loaded, found) = load_from(dir, identity, mode);
+    if generation != loaded.generation || !crate::shader_cache::check_warm_index() {
+        return;
+    }
     let count = state(&loaded).entries.len();
     if MANIFEST.set(loaded).is_err() {
         return;
+    }
+    if super::evidence::session().is_some() && found == "current" {
+        let _ = ORIGINAL_ENTRIES.set(count);
     }
     let ms = began.elapsed().as_millis() as u64;
     if count > 0 {
@@ -321,6 +447,9 @@ pub(crate) fn load() {
             ms,
             "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed"
         );
+        if mode == Mode::On {
+            super::make::warm_manifest_loaded();
+        }
     } else {
         tracing::info!(file = found, ?mode, ms, "pipeline warm manifest: no entries");
     }
@@ -358,17 +487,39 @@ fn load_from(dir: &Path, identity: [u8; IDENTITY], mode: Mode) -> (Loaded, &'sta
         Err(reason) => (Entries::new(), reason),
     };
     let state = Mutex::new(State { entries, dirty: false });
-    (Loaded { mode, path, identity, state, trimmed: Once::new() }, found)
+    let loaded = Loaded {
+        generation: vicecry_shader::emit::settings_generation(),
+        mode,
+        path,
+        identity,
+        state,
+        trimmed: Once::new(),
+    };
+    (loaded, found)
+}
+
+fn active() -> Option<&'static Loaded> {
+    MANIFEST.get().filter(|loaded| {
+        loaded.generation == vicecry_shader::emit::settings_generation() && crate::shader_cache::warm_index_allowed()
+    })
+}
+
+// Never count entries built or published during this run as warm reuse.
+static ORIGINAL_ENTRIES: OnceLock<usize> = OnceLock::new();
+
+pub(super) fn original_entries() -> Option<usize> {
+    active()?;
+    ORIGINAL_ENTRIES.get().copied()
 }
 
 /// The mode of a loaded manifest; [`Mode::Off`] without one.
 pub(crate) fn mode() -> Mode {
-    MANIFEST.get().map_or(Mode::Off, |loaded| loaded.mode)
+    active().map_or(Mode::Off, |loaded| loaded.mode)
 }
 
 /// The blob's name the manifest has for the title pipeline with `key`.
 pub(crate) fn expected(key: &str) -> Option<String> {
-    let loaded = MANIFEST.get()?;
+    let loaded = active()?;
     let key = hex16(key)?;
     let name = *state(loaded).entries.get(&key)?;
     Some(to_hex(&name))
@@ -381,7 +532,7 @@ pub(crate) fn expected(key: &str) -> Option<String> {
 /// kept either, and drops the key's entry: a later run never reads that blob,
 /// and would pass the pipeline over for an older one of another name.
 pub(crate) fn note(key: &str, name: Option<String>, run_own: bool) {
-    let Some(loaded) = MANIFEST.get() else { return };
+    let Some(loaded) = active() else { return };
     let mut state = state(loaded);
     if described_into(&mut state.entries, key, name.as_deref(), run_own) {
         state.dirty = true;
@@ -404,7 +555,7 @@ fn note_into(entries: &mut Entries, key: &str, name: &str) -> bool {
 
 /// Drops the entry of the title pipeline with `key`.
 pub(crate) fn forget(key: &str) {
-    let (Some(loaded), Some(key)) = (MANIFEST.get(), hex16(key)) else { return };
+    let (Some(loaded), Some(key)) = (active(), hex16(key)) else { return };
     let mut state = state(loaded);
     if state.entries.remove(&key).is_some() {
         state.dirty = true;
@@ -432,28 +583,28 @@ pub(crate) fn verified(key: &str, expected: &str, actual: Option<&str>) -> bool 
 /// An executable change can rebuild the manifest entirely from existing
 /// blobs. Neither new blob writes nor new title creations are required.
 pub(super) fn waiting() -> bool {
-    MANIFEST.get().is_some_and(|loaded| state(loaded).dirty)
+    active().is_some_and(|loaded| state(loaded).dirty)
 }
 
 /// Writes the manifest if it changed (`blobs::save_created`): the number of
 /// entries written, `None` without a manifest or a change. A failed write
 /// is tried again at the next save.
 pub(crate) fn flush() -> Option<io::Result<usize>> {
-    flush_loaded(MANIFEST.get()?)
+    flush_loaded(active()?)
 }
 
 fn flush_loaded(loaded: &Loaded) -> Option<io::Result<usize>> {
     let _one = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
-    let entries: Vec<([u8; 16], [u8; 16])> = {
+    let (count, mut bytes) = {
         let mut state = state(loaded);
         if !state.dirty {
             return None;
         }
         state.dirty = false;
-        state.entries.iter().map(|(k, v)| (*k, *v)).collect()
+        let entries = state.entries.iter().map(|(k, v)| (*k, *v));
+        (entries.len(), snapshot(&loaded.identity, entries))
     };
-    let count = entries.len();
-    let bytes = encode(&loaded.identity, entries);
+    finish_snapshot(&mut bytes);
     match write_whole(&loaded.path, &bytes) {
         Ok(()) => {
             loaded.trimmed.call_once(|| trim_manifests(&loaded.path));
@@ -498,19 +649,32 @@ fn decode(bytes: &[u8], identity: &[u8; IDENTITY]) -> Option<Entries> {
     Some(entries)
 }
 
-/// The file of `entries` (in sorted order, so that one content is one file).
-fn encode(identity: &[u8; IDENTITY], mut entries: Vec<([u8; 16], [u8; 16])>) -> Vec<u8> {
-    entries.sort_unstable();
-    let mut bytes = Vec::with_capacity(HEADER + entries.len() * RECORD + blake3::OUT_LEN);
-    bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(identity);
-    for (key, name) in entries {
-        bytes.extend_from_slice(&key);
-        bytes.extend_from_slice(&name);
+/// Copy the records directly into the file buffer while holding the state lock.
+/// Allocate the digest space now so we can finish the snapshot in place.
+fn snapshot(
+    identity: &[u8; IDENTITY],
+    entries: impl ExactSizeIterator<Item = ([u8; 16], [u8; 16])>,
+) -> Vec<u8> {
+    let end = HEADER + entries.len() * RECORD;
+    let mut bytes = vec![0; end + blake3::OUT_LEN];
+    bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+    bytes[MAGIC.len()..HEADER].copy_from_slice(identity);
+    let (records, _) = bytes[HEADER..end].as_chunks_mut::<RECORD>();
+    for (record, (key, name)) in records.iter_mut().zip(entries) {
+        record[..16].copy_from_slice(&key);
+        record[16..].copy_from_slice(&name);
     }
-    let digest = blake3::hash(&bytes);
-    bytes.extend_from_slice(digest.as_bytes());
     bytes
+}
+
+/// Sort and hash after releasing the state lock. Reading each unique key
+/// as big-endian preserves the v2 byte order without comparing blob names.
+fn finish_snapshot(bytes: &mut [u8]) {
+    let (body, digest) = bytes.split_at_mut(bytes.len() - blake3::OUT_LEN);
+    let (records, tail) = body[HEADER..].as_chunks_mut::<RECORD>();
+    debug_assert!(tail.is_empty());
+    records.sort_unstable_by_key(|record| u128::from_be_bytes(*record.first_chunk().unwrap()));
+    digest.copy_from_slice(blake3::hash(body).as_bytes());
 }
 
 /// Writes `bytes` to a temporary name beside `path`, renamed over it when
@@ -683,38 +847,12 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 
 /// The settings a translation runs with, matching `crate::shader_cache::build`.
 fn translation_settings() -> [u8; 32] {
-    translation_settings_for(vicecry_shader::emit::host_float_bits())
+    crate::shader_cache::translation_settings()
 }
 
-fn translation_settings_for(float_bits: u32) -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    hash.update(&vicecry_shader::emit::loop_limit().to_le_bytes());
-    crate::descriptor::host::probe_view_limit();
-    hash.update(&vicecry_shader::emit::view_heap_limit().to_le_bytes());
-    hash.update(&vicecry_shader::emit::view_title_limit().to_le_bytes());
-    hash.update(&[u8::from(vicecry_shader::emit::host_uses_wave32())]);
-    hash.update(&vicecry_shader::emit::host_max_wave().to_le_bytes());
-    hash.update(&float_bits.to_le_bytes());
-    crate::shader_cache::hash_amd_settings(&mut hash);
-    hash.update(&[u8::from(vicecry_shader::emit::host_nvidia())]);
-    hash.update(&vicecry_shader::emit::shader_opt().to_le_bytes());
-    hash.update(&(vicecry_shader::SWITCHES.len() as u64).to_le_bytes());
-    for name in vicecry_shader::SWITCHES {
-        hash.update(&(name.len() as u64).to_le_bytes());
-        hash.update(name.as_bytes());
-        match std::env::var_os(name) {
-            Some(value) => {
-                let value = value.as_encoded_bytes();
-                hash.update(&[1]);
-                hash.update(&(value.len() as u64).to_le_bytes());
-                hash.update(value);
-            }
-            None => {
-                hash.update(&[0]);
-            }
-        }
-    }
-    *hash.finalize().as_bytes()
+#[cfg(test)]
+fn translation_settings_for(settings: &vicecry_shader::emit::EffectiveSettings) -> [u8; 32] {
+    vicecry_shader::emit::settings_hash(settings)
 }
 
 fn exe_hash() -> io::Result<[u8; 32]> {
@@ -774,8 +912,7 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
 fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("VICECRY_") || key.starts_with("VKD3D_"))
-        // translation_settings_for already hashes the selected pass mask.
-        // For example, RX 9070 auto and an explicit "on" emit the same DXIL.
+        // Shared translation settings include the override and the selected mask.
         && key != "VICECRY_AMD_FAST_FP"
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
@@ -795,6 +932,28 @@ fn blob_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(Vec<u8>, V
 mod tests {
     use super::*;
 
+    fn encode(identity: &[u8; IDENTITY], entries: Vec<([u8; 16], [u8; 16])>) -> Vec<u8> {
+        let mut bytes = snapshot(identity, entries.into_iter());
+        finish_snapshot(&mut bytes);
+        bytes
+    }
+
+    #[test]
+    fn checkpoint_sorts_by_the_full_key_and_preserves_key_name_pairs() {
+        let identity = [7; IDENTITY];
+        let entries = (0..513u32).rev().map(|n| {
+            let key = u128::from(n);
+            (key.to_be_bytes(), (!key).to_be_bytes())
+        });
+        let mut bytes = snapshot(&identity, entries);
+        finish_snapshot(&mut bytes);
+        let decoded = decode(&bytes, &identity).unwrap();
+        assert_eq!(decoded.len(), 513);
+        for key in 0..513u128 {
+            assert_eq!(decoded[&key.to_be_bytes()], (!key).to_be_bytes());
+        }
+    }
+
     fn parts() -> Parts {
         Parts {
             dir: b"F:/cache/pipelines/blobs".to_vec(),
@@ -811,9 +970,15 @@ mod tests {
 
     #[test]
     fn a_host_float_mode_changes_the_translation_identity() {
-        assert_ne!(translation_settings_for(0), translation_settings_for(1));
-        assert_ne!(translation_settings_for(1), translation_settings_for(0b111));
-        assert_eq!(translation_settings_for(0b101), translation_settings_for(0b101));
+        let settings = vicecry_shader::emit::effective_settings();
+        let with_bits = |bits| {
+            let mut copy = settings.clone();
+            copy.float_bits = bits;
+            translation_settings_for(&copy)
+        };
+        assert_ne!(with_bits(0), with_bits(1));
+        assert_ne!(with_bits(1), with_bits(0b111));
+        assert_eq!(with_bits(0b101), with_bits(0b101));
     }
 
     #[test]
@@ -850,19 +1015,45 @@ mod tests {
     #[test]
     fn the_environment_leaves_out_runtime_knobs() {
         let vars = [
+            "VICECRY_LOADED_DETILE", "VICECRY_SDL", "VICECRY_HDR_PAPER_WHITE", "VICECRY_HDR_MAX_NITS",
             "VICECRY_UPLOAD_ARENA_SHARED", "VICECRY_UPLOAD_ARENA_AHEAD", "VICECRY_HEAP_GROW_ONE", "VICECRY_UPLOAD_HEAP_RETAIN",
             "VICECRY_ASYNC_RESIDENT", "VICECRY_MIPS_READ_POOL", "VICECRY_TEXTURE_ALLOC_INFO_CACHE", "VICECRY_TEXHEAP_FAST_SEARCH",
+            "VICECRY_GEOMETRY_CHUNK_MB", "VICECRY_GEOMETRY_FULLEST_FIRST",
+            "VICECRY_FED_DIRECT", "VICECRY_RT_TRANSIENT_POOL",
+            "VICECRY_RT_COMPACT_SEGREGATE", "VICECRY_RT_SCOPED_BARRIERS",
+            "VICECRY_RT_PREBUILD_MEMO", "VICECRY_INDIRECT_ADAPTIVE_SPLIT",
+            "VICECRY_TEXTURE_ASYNC_UPLOAD", "VICECRY_CARD_PRELUDE",
+            "VICECRY_SAFECOPY_SSE2_CUTOFF", "VICECRY_DSTORAGE_STARVATION_GUARD", "VICECRY_OPUS_AVX2_SILK", "VICECRY_HOT_FLAGS_CACHE",
+            "VICECRY_THIN_BOOST_CAP_STREAMING", "VICECRY_THIN_STEAL_SMALLEST", "VICECRY_THIN_PREFIX_FLUSH",
+            "VICECRY_STAGE_QUICK_META", "VICECRY_COPY_SIMPLE_FAST_WRITE", "VICECRY_COMPACT_TRANSIENT_CACHE",
+            "VICECRY_EVIDENCE_TELEMETRY", "VICECRY_EVIDENCE_INVENTORY", "VICECRY_EVIDENCE_TEST_SOURCE_FALLBACK",
             "VICECRY_CARD_HEAP_MB", "VICECRY_TEX_BLOCK_MB", "VICECRY_COMPACT_TIMING", "VICECRY_COMPACT_TEXTURES",
+            "VICECRY_PREPARE_FORCE_PIPELINES", "VICECRY_WEATHER",
             "VICECRY_PRELOAD", "VICECRY_PRELOAD_FLUSH_S", "VICECRY_KEEP_GRAPHICS_PIPELINES", "VICECRY_KEEP_DRAWN_PIPELINES",
             "VICECRY_KEEP_WORLD_LOAD", "VICECRY_QUAD_PREWARM", "VICECRY_QUAD_VARIANT_WAIT", "VICECRY_PIPELINE_BLOBS_MEMORY_MB",
             "VICECRY_PIPELINE_WAIT_MS", "VICECRY_PIPELINE_HOLD_PRIORITY", "VICECRY_WORKER_STACK_MB", "VICECRY_LOG",
             "VICECRY_LOG_FILE", "VICECRY_CARD_TIMES", "VICECRY_WARM_MANIFEST", "VICECRY_HIDE_PIPELINE_BANNER",
-            "VICECRY_GAME_LANGUAGE", "VICECRY_WEATHER_FIX", "VICECRY_VSYNC", "VICECRY_NO_TEARING", "vicecry_log", "PATH", "VICECRYX",
-            "VICECRY_SHADER_REPLACE", "VKD3D_CONFIG", "VICECRY_PRELOADX", "Larp_Pipeline_Blobs",
+            "VICECRY_GAME_LANGUAGE", "VICECRY_WEATHER_FIX", "VICECRY_RAIN_FIX", "VICECRY_VSYNC", "VICECRY_NO_TEARING", "vicecry_log", "PATH", "VICECRYX",
+            "VICECRY_SHADER_REPLACE", "VKD3D_CONFIG", "VICECRY_PRELOADX", "Vicecry_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
-        assert_eq!(names, [&b"VICECRY_PRELOADX"[..], b"VICECRY_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+        assert_eq!(names, [&b"VICECRY_PRELOADX"[..], b"VICECRY_SHADER_REPLACE", b"Vicecry_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+    }
+
+    #[test]
+    fn view_stripes_only_changes_runtime_locking() {
+        let base = parts();
+        let with = |key: &str, value: &str| {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            changed.identity()
+        };
+        let absent = base.identity();
+        assert_eq!(with("VICECRY_VIEW_STRIPES", "0"), absent);
+        assert_eq!(with("VICECRY_VIEW_STRIPES", "1"), absent);
+        assert_eq!(with("Vicecry_View_Stripes", "1"), absent);
+        assert_ne!(with("VICECRY_VIEW_STRIPES_EXTRA", "1"), absent);
     }
 
     #[test]
@@ -875,30 +1066,52 @@ mod tests {
             decode(&bytes, &changed.identity())
         };
         for key in [
+            "VICECRY_LOADED_DETILE", "VICECRY_SDL", "VICECRY_HDR_PAPER_WHITE", "VICECRY_HDR_MAX_NITS", "VICECRY_HDR_REFRESH",
             "VICECRY_NO_TEARING", "VICECRY_PERF_OVERLAY", "VICECRY_PANEL_SCALE", "VICECRY_OVERLAY_THEME", "VICECRY_DLSS_PRESET",
-            "VICECRY_XESS_FG", "Larp_Input_Script", "VICECRY_PROMPTS", "VICECRY_MNK_BINDINGS", "VICECRY_DS_TRIGGERS",
+            "VICECRY_XESS_FG", "Vicecry_Input_Script", "VICECRY_PROMPTS", "VICECRY_MNK_BINDINGS", "VICECRY_DS_TRIGGERS",
             "VICECRY_DS_TRIGGER_STRENGTH", "VICECRY_DS_TRIGGER_RUMBLE", "VICECRY_DS_HAPTICS", "VICECRY_DS_LIGHTBAR",
             "VICECRY_DS_TOUCHPAD", "VICECRY_DS_SDL", "VICECRY_OWNED", "VICECRY_DSTORAGE_CACHE_GB", "VICECRY_DSTORAGE_PRIORITY",
             "VICECRY_SUBRENDER_WORKERS", "VICECRY_ADAPTIVE_MIP_LIMITS",
             "VICECRY_ASYNC_COMPUTE", "VICECRY_HOST_RAM_FLOOR_MB", "VICECRY_RECORD_PRIORITY", "VICECRY_TEXTURE_AT_CACHE",
-            "VICECRY_TITLE_PRIORITY_MAX", "VICECRY_AUDIO_LOGICAL_CAP", "VICECRY_AUDIO_TIMING",
-            "VICECRY_MIXER_CADENCE", "VICECRY_PIPELINE_RECOVERY",
+            "VICECRY_TITLE_PRIORITY_MAX", "VICECRY_CORES", "VICECRY_AUDIO_CORES", "VICECRY_AUDIO_LOGICAL_CAP",
+            "VICECRY_AUDIO_MMCSS", "VICECRY_AUDIO_TIMING",
+            "VICECRY_MIXER_CADENCE", "VICECRY_PIPELINE_RECOVERY", "VICECRY_RAIN_FIX",
             "VICECRY_PIPELINE_WORKERS", "VICECRY_IN_WORLD_PIPELINE_WORKERS", "VICECRY_PRELOAD_THREADS", "VICECRY_PRELOAD_CPU",
             "VICECRY_CONTROLS", "VICECRY_NV_COMPILER_PRIO", "VICECRY_LAZY_PIPELINES", "VICECRY_LAZY_DRAWN_REPLAY",
             "VICECRY_CUT_PSO_PRELOAD", "VICECRY_WARM_SIBLINGS",
             "VICECRY_DATA_DIR", "VICECRY_TILES_AFTER_COPIES", "VICECRY_COMPILER_GUARD", "VICECRY_AMD_FAST_FP",
-            "VICECRY_SHADOW_SLABS", "VICECRY_COPY_SLAB", "VICECRY_DEFER_LISTS",
+            "VICECRY_SHADOW_SLABS", "VICECRY_COPY_SLAB", "VICECRY_DEFER_LISTS", "VICECRY_ALLOCATOR_RESETS",
             "VICECRY_DLSS_BIAS_MASK", "VICECRY_ALIAS_SHARE", "VICECRY_ALIAS_OWN", "VICECRY_ALIAS_WHOLE", "VICECRY_ALIAS_SHARE_MIN",
-            "VICECRY_THIN_THREADS", "VICECRY_THIN_EARLY_PRIORITY", "VICECRY_THIN_LARGEST_FIRST", "VICECRY_THIN_TRACE_MS",
+            "VICECRY_POOL_PACK", "VICECRY_UHD_PACK", "VICECRY_SWAP_BUFFERS", "VICECRY_BUFFER_SEQ_ISOLATE", "VICECRY_PLACED_UNMAP_EVICT",
+            "VICECRY_THIN_STREAM_YIELD", "VICECRY_THIN_THREADS", "VICECRY_THIN_EARLY_PRIORITY", "VICECRY_THIN_LARGEST_FIRST", "VICECRY_THIN_TRACE_MS",
             "VICECRY_DRIVER_CACHE_TRIM", "VICECRY_KEEP_MIN_FREE_MB", "VICECRY_INFLATE_CACHE_MB", "VICECRY_INFLATE_STATS", "VICECRY_ARENA_KEEP",
             "VICECRY_CAPTURE", "VICECRY_CAPTURE_FULLRES", "VICECRY_CAPTURE_WORLD", "VICECRY_CAPTURE_WORLD_EVERY",
             "VICECRY_CAPTURE_FRAMES",
             "VICECRY_REPLAY_CAPTURE", "VICECRY_REPLAY_AFTER", "VICECRY_REPLAY_LIVE", "VICECRY_REPLAY_UNPACED",
             "VICECRY_TABLE_REPLAY_CAPTURE", "VICECRY_TABLE_REPLAY_AFTER",
             "VICECRY_RR_FRESH_FRAMES", "VICECRY_PSO_BIND_TRACE_US", "VICECRY_PSO_PREBIND",
-            "VICECRY_FRAME_RATE", "VICECRY_MEM_LOG", "VICECRY_LOG_FILE",
+            "VICECRY_FRAME_RATE", "VICECRY_FRAME_CATCH_UP", "VICECRY_FLIP_REBASE", "VICECRY_PRESENT_MAX_INFLIGHT",
+            "VICECRY_MEM_LOG", "VICECRY_LOG_FILE",
             "VICECRY_TRANSITION_RUNS", "VICECRY_COALESCE_LIST_BARRIERS",
+            "VICECRY_SHARPENING", "VICECRY_SHARPENER", "VICECRY_SHARPEN_RCAS_TILE",
+            "VICECRY_DLSS_PATH", "VICECRY_FSR_PATH", "VICECRY_XESS_PATH",
             "VICECRY_STRIPED_SWEEP", "VICECRY_UPLOAD_TAILS",
+            "VICECRY_DISABLE_ECOQOS", "VICECRY_PROMOTED_STAGE_CACHE",
+            "VICECRY_HEAP_PASS_DEFER_WAIT", "VICECRY_ENTRY_BUSY_DIRECT", "VICECRY_HEAP_SCATTER", "VICECRY_HEAP_GAP",
+            "VICECRY_ASYNC_PRELUDE_SPLIT", "VICECRY_CARD_CLOCK",
+            "VICECRY_DSTORAGE_STORE_ZLIB", "VICECRY_DSTORAGE_ZLIB_CAP_MB", "VICECRY_INFLATE", "VICECRY_DSTORAGE_CACHE_CHECK",
+            "VICECRY_STAGED_MEMO", "VICECRY_TRANSIENT_TABLE_CACHE", "VICECRY_BUNDLE_RECORD_CACHE", "VICECRY_DSP_SIMD", "VICECRY_COALESCE_MIXED_BARRIERS",
+            "VICECRY_TEXEVENT_THREADS", "VICECRY_XMA_SIMD",
+            "VICECRY_SUBRENDER_LPT", "VICECRY_SUBRENDER_FAST_POP", "VICECRY_SUBRENDER_A2_FIRST",
+            "VICECRY_SUBRENDER_BOOST_PRIORITY",
+            "VICECRY_LPT_HOIST_DEP", "VICECRY_LPT_DYNAMIC_POP",
+            "VICECRY_LIGHTING_SPLIT", "VICECRY_LIGHTING_SPLIT_3WAY", "VICECRY_LIGHTING_SPLIT_4WAY",
+            "VICECRY_LIGHTING_3WAY_SYNC", "VICECRY_LIGHTING_BOOST", "VICECRY_LIGHTING_PROF",
+            "VICECRY_P11_SPLIT", "VICECRY_RT_PHASE_BOOST",
+            "VICECRY_SEND_AS_PREPARED", "VICECRY_SEND_AS_PREPARED_PARTS", "VICECRY_SEND_AS_PREPARED_MIN_WEIGHT",
+            "VICECRY_SEND_AS_PREPARED_MAX_INFLIGHT",
+            "VICECRY_SL_REFLEX_LIMIT", "VICECRY_SL_REFLEX_MARKERS_OPT", "VICECRY_SL_REFLEX_SLEEP",
+            "VICECRY_D3D12_BG_MODE", "VICECRY_REFLEX_WITH_XEFG", "VICECRY_REFLEX_CPU_SLEEP",
         ] {
             let entries = with(key).unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&name(2)));
@@ -908,8 +1121,10 @@ mod tests {
             "VICECRY_MODS_DIR", "VICECRY_NO_MODS", "VICECRY_MNK",
             "VICECRY_CAPTURE_UNKNOWN", "VICECRY_CAPTURE_WORLD_UNKNOWN", "VICECRY_CAPTUREX",
             "VICECRY_REPLAY_UNKNOWN", "VICECRY_TABLE_REPLAY_UNKNOWN",
+            "VICECRY_FSR_PATH_EXTRA",
             "VICECRY_MIXER_CADENCE_UNKNOWN", "VICECRY_PIPELINE_RECOVERY_UNKNOWN",
             "VICECRY_FRAME_RATE_UNKNOWN", "VICECRY_MEM_LOG_UNKNOWN",
+            "VICECRY_SEND_AS_PREPARED_UNKNOWN",
             "VICECRY_MFG_UNLOCKER", "VICECRY_RT", "VICECRY_AMD_GLASS_PREPASS", "VKD3D_CONFIG",
         ] {
             assert!(with(key).is_none(), "{key} must stay in the identity");
@@ -917,8 +1132,92 @@ mod tests {
     }
 
     #[test]
+    fn runtime_switches_preserve_blob_and_manifest_identity() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in [
+            "VICECRY_INSTANCE_LIST_GUARD", "VICECRY_RECORD_POOL", "VICECRY_NR_DIRECT_LEGACY",
+            "VICECRY_LIGHTING_SPLIT", "VICECRY_P11_SPLIT", "VICECRY_FRAME_CATCH_UP",
+        ] {
+            for spelling in [key.to_owned(), key.replace("VICECRY_", "Vicecry_")] {
+                assert!(!affects_blobs(OsStr::new(&spelling)));
+                assert!(affects_blobs(OsStr::new(&format!("{spelling}_EXTRA"))));
+                for value in ["0", "1"] {
+                    let mut changed = base.clone();
+                    changed.env.extend(blob_env([(OsString::from(&spelling), OsString::from(value))].into_iter()));
+                    assert_eq!(base.identity(), changed.identity());
+                    assert_eq!(decode(&bytes, &changed.identity()).unwrap().get(&name(1)), Some(&name(2)));
+                }
+            }
+        }
+        assert!(affects_blobs(OsStr::new("VICECRY_MFG_UNLOCKER")));
+    }
+
+    #[test]
+    fn nonrt_vram_switches_preserve_blob_and_manifest_identity() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in [
+            "VICECRY_PLACE_MOVE", "VICECRY_COPY_ADMIT_RESERVE_MB", "VICECRY_COPY_SLAB_BUDGET", "VICECRY_COPY_SLAB_BINS", "VICECRY_COPY_SLAB_REUSE",
+            "VICECRY_BIND_SPARE_TRIM", "VICECRY_IDLE_INDIRECT_CAP_MB",
+            "VICECRY_ASYNC_CLOSE", "VICECRY_CBV_SCRATCH_REUSE", "VICECRY_SECONDARY_MIP_BIAS",
+        ] {
+            assert!(affects_blobs(OsStr::new(&format!("{key}_EXTRA"))));
+            for spelling in [key.to_owned(), key.to_ascii_lowercase()] {
+                assert!(!affects_blobs(OsStr::new(&spelling)));
+                for value in ["0", "1", "auto", "dry", "16", "768"] {
+                    let mut changed = base.clone();
+                    changed.env.extend(blob_env([(OsString::from(&spelling), OsString::from(value))].into_iter()));
+                    assert_eq!(base.identity(), changed.identity());
+                    assert_eq!(decode(&bytes, &changed.identity()).unwrap().get(&name(1)), Some(&name(2)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rt_memory_settings_preserve_blob_and_manifest_identity() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in ["VICECRY_RT_COMPACT_PREBUILT", "VICECRY_RT_COMPACT_MOST", "VICECRY_RT_SLAB_HEAPS"] {
+            assert!(!affects_blobs(OsStr::new(key)));
+            for value in ["0", "1", "256"] {
+                let mut changed = base.clone();
+                changed.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+                assert_eq!(base.identity(), changed.identity());
+                assert_eq!(decode(&bytes, &changed.identity()).unwrap().get(&name(1)), Some(&name(2)));
+            }
+        }
+    }
+
+    #[test]
+    fn view_age_and_rtas_copy_barrier_preserve_the_warm_manifest() {
+        for name in ["VICECRY_VIEW_AGE", "VICECRY_RTAS_COPY_BARRIER"] {
+            assert!(RUNTIME_ONLY.contains(&name));
+            assert!(!affects_blobs(OsStr::new(name)));
+        }
+    }
+
+    #[test]
+    fn worker_counts_preserve_the_warm_manifest() {
+        // A warm start adds workers unless one of the first three asks for a
+        // count. Asking must not itself make the next start a cold one.
+        for name in [
+            "VICECRY_PIPELINE_WORKERS", "VICECRY_PRELOAD_THREADS", "VICECRY_PRELOAD_CPU",
+            "VICECRY_IN_WORLD_PIPELINE_WORKERS", "VICECRY_PIPELINE_RECOVERY",
+        ] {
+            assert!(!affects_blobs(OsStr::new(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn runtime_knobs_never_name_a_description_input() {
-        let inputs = vicecry_shader::SWITCHES.iter().copied().chain(["VICECRY_SHADER_REPLACE", "VICECRY_PIPELINE_BLOBS"]);
+        let inputs = vicecry_shader::SWITCHES
+            .iter()
+            .chain(vicecry_shader::emit::key::LATER_SWITCHES)
+            .copied()
+            .filter(|&name| name != "VICECRY_AMD_FAST_FP")
+            .chain(["VICECRY_SHADER_REPLACE", "VICECRY_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
             assert!(!RUNTIME_ONLY.contains(&input), "{input} is listed as runtime-only");

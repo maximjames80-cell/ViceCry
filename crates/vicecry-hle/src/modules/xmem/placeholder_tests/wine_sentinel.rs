@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Adapted from jfm1894, larpcity/larp #6330, 5cd31811882b24fa6d38fa0741f84838d44297f3.
+// Adapted from jfm1894, upstream #6330, 5cd31811882b24fa6d38fa0741f84838d44297f3.
 // Upstream base 4998f25be09d3a62ad91848c7ee2d7393e5dab29. Concurrency scenario only.
 // https://github.com/jfm1894/vicecry/blob/5cd31811882b24fa6d38fa0741f84838d44297f3/crates/vicecry-hle/src/modules/xmem.rs#L2658-L2740
 

@@ -1,8 +1,8 @@
-//! Ultrawide and any-resolution support, built into VICECRY.
+//! Ultrawide and any-resolution support, built into ViceCry.
 //!
 //! This is VI-Ultrawide v0.1.9 by outcome (<https://github.com/outcome/VI-Ultrawide>,
 //! commit 2368fc4), vendored as a library
-//! with local changes for the options directory, image selection, VICECRY's
+//! with local changes for the options directory, image selection, ViceCry's
 //! Resolution option and memory budgets, and outcome's pause map fix (b97f616).
 //! Its `dxgi.dll` proxy, Wine check and test pad are left out.
 //!
@@ -30,7 +30,7 @@ pub struct Started {
     pub res: Option<(u32, u32)>,
     /// UI target including hud_scale and the pause map adjustment.
     pub ui: Option<(u32, u32)>,
-    /// VICECRY owns the heap, alias pool and back-buffer sizes.
+    /// ViceCry owns the heap, alias pool and back-buffer sizes.
     pub hosted: bool,
     /// True when any memory patch was asked for (and the patcher thread started).
     pub patching: bool,
@@ -54,12 +54,12 @@ pub fn start(dir: PathBuf, game_dir: Option<PathBuf>) -> Started {
     start_at(dir, game_dir, None)
 }
 
-/// [`start`] uses VICECRY's pools where they cover the ini settings. With
-/// an explicit `custom` size, always use VICECRY's pools and apply only
-/// the resolution, aspect and UI patches at that size, for VICECRY's own
+/// [`start`] uses ViceCry's pools where they cover the ini settings. With
+/// an explicit `custom` size, always use ViceCry's pools and apply only
+/// the resolution, aspect and UI patches at that size, for ViceCry's own
 /// Resolution option asking for a size the title does not list (3440x1440 or 16:10).
 /// `uw-options.ini` is then neither read nor made, and the back-buffer
-/// block, the render-target heaps and the page pool are left to VICECRY
+/// block, the render-target heaps and the page pool are left to ViceCry
 /// ([`options::Options::hosted`]).
 pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, custom: Option<(u32, u32)>) -> Started {
     let _ = std::fs::create_dir_all(&dir);
@@ -92,7 +92,7 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, custom: Option<(u32, u3
     Started { res: o.res, ui, hosted: o.hosted, patching, ini: dir.join("uw-options.ini") }
 }
 
-/// VICECRY: whether the patches [`start_at`] asked for are in the game, for
+/// ViceCry: whether the patches [`start_at`] asked for are in the game, for
 /// sizing memory from them: true once every patch of its list is written
 /// (waiting while they are being written); otherwise false, and the
 /// patcher then writes none for the rest of the run (no late patch to a
@@ -105,7 +105,7 @@ pub fn settle() -> bool {
 /// The size the UI is laid out at for a `res` output with the default
 /// `hud_scale`, including the pause map adjustment, which the Series S
 /// UI plane's target is sized to:
-/// VICECRY's back-buffer budget for a [`start_at`] `hosted` run makes room for it.
+/// ViceCry's back-buffer budget for a [`start_at`] `hosted` run makes room for it.
 pub fn ui_size(res: (u32, u32)) -> (u32, u32) {
     let o = options::Options {
         res: Some(res),

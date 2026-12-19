@@ -14,6 +14,7 @@ export const LAUNCHER_LANGUAGES: readonly [Language, string][] = [
   ['it', 'Italiano'],
   ['pl', 'Polski'],
   ['tr', 'Türkçe'],
+  ['ja', '日本語'],
   ['ko', '한국어'],
 ]
 
@@ -34,6 +35,7 @@ const catalogs: Record<Locale, () => Promise<Messages>> = {
   'it': async () => (await import('./locales/it')).default,
   'pl': async () => (await import('./locales/pl')).default,
   'tr': async () => (await import('./locales/tr')).default,
+  'ja': async () => (await import('./locales/ja')).default,
   'ko': async () => (await import('./locales/ko')).default,
 }
 
@@ -70,21 +72,14 @@ export async function setLanguage(value: string, system: string | null): Promise
   return preference
 }
 
-/**
- * Warm the most likely locale chunk while the splash covers the screen.
- * Dynamic imports are cached, so the later setLanguage resolves instantly
- * instead of paying the fetch during the boot sequence.
- */
-export function prefetchLocale(): void {
-  try {
-    void catalogs[systemLocale(navigator.languages)]()
-  } catch {
-    // Best effort: setLanguage still loads on demand if this fails.
-  }
-}
-
 export function getLanguage(): Locale {
   return language
+}
+
+/** Joins short facts in one line, such as a date and a slot count. */
+export function listSeparator(): string {
+  const language = getLanguage()
+  return language === 'ar' ? '، ' : /^(zh|ja)/.test(language) ? '、' : ', '
 }
 
 export function t(source: string, ...args: (string | number)[]): string {
@@ -93,7 +88,7 @@ export function t(source: string, ...args: (string | number)[]): string {
   // Keep the two operands together in an RTL sentence. The inner isolates
   // still protect each operand (including Arabic digits and localized units).
   const template = language === 'ar'
-    ? text.replace(/\{\d+\}\s*\/\s*\{\d+\}/g, '\u2066$&\u2069')
+    ? text.replace(/\{\d+\}\s*[/-]\s*\{\d+\}/g, '\u2066$&\u2069')
     : text
   const formatted = template.replace(/\{(\d+)\}/g, (key, index) => {
     const value = args[Number(index)]
@@ -103,6 +98,6 @@ export function t(source: string, ...args: (string | number)[]): string {
   })
   // Runtime downloads also join two separately formatted sizes with a slash.
   // Keep each value with its unit and the separator between two LTR runs.
-  if (language === 'ar' && /^\{0\} (?:[KMG]i)?B$/.test(source)) return '\u200e\u2066' + formatted + '\u2069\u200e'
+  if (language === 'ar' && /^\{0\} (?:[KMG]i?)?B$/.test(source)) return '\u200e\u2066' + formatted + '\u2069\u200e'
   return formatted
 }

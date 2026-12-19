@@ -1462,7 +1462,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         copy_through_phis(p, &mut copy);
     }
     let root = |v: Value| if deep { follow(&copy, v) } else { v };
-    // Port of Darner water mosaic fix (`water_shading:CS_TransmissionVolumetrics_Tiled`):
+    // Port of Victory water mosaic fix (`water_shading:CS_TransmissionVolumetrics_Tiled`):
     // keep `s_cbranch_execz` skips whose skipped region contains a loop that never ends
     // when EXEC is empty (otherwise the watchdog aborts the tile and leaves dark 8x8
     // mosaic slabs on the water surface, Issue #24).

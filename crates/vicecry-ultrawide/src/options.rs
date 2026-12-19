@@ -154,7 +154,7 @@ pub struct Options {
     pub borderless: Borderless,
     /// Loading screen art zoomed to fill the screen (the game's own way) instead of fitted with bars.
     pub loading_fill: bool,
-    /// VICECRY sizes the back-buffer block, render-target heaps and page pool at stock-byte-checked sites.
+    /// ViceCry sizes the back-buffer block, render-target heaps and page pool at stock-byte-checked sites.
     /// Leave those sites alone for its Resolution option and for ini settings its pools cover.
     pub hosted: bool,
 }
@@ -211,7 +211,7 @@ pub fn options() -> Options {
 
 /// The primary monitor's size in pixels, if it is inside the range res_x/res_y accept.
 ///
-/// VICECRY: asked per-monitor DPI aware. vicecry.exe is not DPI aware at startup, so Windows answered with the size
+/// ViceCry: asked per-monitor DPI aware. vicecry.exe is not DPI aware at startup, so Windows answered with the size
 /// divided by the display scale (5120x2160 at 150% came back as 3413x1440) and the game was patched to that, then
 /// stretched to the monitor: HUD and text drawn at two thirds of the monitor's resolution.
 fn screen_size() -> Option<(u32, u32)> {
@@ -336,6 +336,23 @@ mod tests {
         assert!(new.find("This file is created once").unwrap() < a && a < r && r < h, "{new}");
         assert!(new.contains("auto_res = true\n\n// Output resolution") && new.contains("res_x = 3440\nres_y = 1440\n"));
         assert_eq!(top_up(&new), new, "nothing to add twice");
+    }
+
+    #[test]
+    fn native_ini_uses_host_pools_only_when_both_targets_fit() {
+        for (size, mode, hosted) in [
+            ("res_x=2560\nres_y=1440", "full", true),
+            ("res_x=2562\nres_y=1440", "full", false),
+            ("res_x=3440\nres_y=1440", "full", false),
+            ("", "full", false),
+            ("res_x=3840\nres_y=960\nhud_scale=0.8", "full", false),
+            ("res_x=2560\nres_y=1440", "game", false),
+            ("res_x=3440\nres_y=1440", "off", true),
+        ] {
+            let ini = format!("{size}\ndisable_upscaling={mode}\n");
+            let o = crate::resolve_options(None, || parse(&ini));
+            assert_eq!(o.hosted, hosted, "{ini}");
+        }
     }
 
     #[test]

@@ -174,7 +174,7 @@ class VisualCompareTests(unittest.TestCase):
         meta["require_interval_totals"] = True
         (folder / "run.json").write_text(json.dumps(meta))
         samples = folder / "intervals.log"
-        line = ("2026-12-13T04:57:57.737447Z INFO larp_gpu::visual: capture: "
+        line = ("2026-12-13T04:57:57.737447Z INFO vicecry_gpu::visual: capture: "
                 "render interval totals frames=60 pending=0 dropped_count=0 indirect_count=0\n")
         second = line.replace("57.737447", "58.740000")
         for bad in ("", line.replace("pending=0", ""), line.replace("frames=60", "frames=0"),
@@ -191,7 +191,7 @@ class VisualCompareTests(unittest.TestCase):
     def test_incomplete_or_repeated_intervals_cannot_certify_a_run(self):
         meta = dict(ready=True, draw_samples=[[5, 500, 0, 0, 0]],
                     interval_review=dict(intervals=2, frames=90))
-        line = ("2026-12-13T04:57:01Z INFO larp_gpu::visual: capture: "
+        line = ("2026-12-13T04:57:01Z INFO vicecry_gpu::visual: capture: "
                 "render interval totals frames=45 pending=0 dropped_count=0 indirect_count=0\n")
         for next_time in ("00", "01", "03", None):
             with self.subTest(next_time=next_time), self.assertRaises(ValueError):

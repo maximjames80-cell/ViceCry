@@ -1,9 +1,9 @@
-//! `VICECRY_OBJECT_DIRECT=1` (opt-in, default off; LarpCity #5707, after Nipeno's
+//! `VICECRY_OBJECT_DIRECT=1` (opt-in, default off; the upstream fork #5707, after Nipeno's
 //! `RicerBoy/DropItLikeItsHot#289` design): a buffer object's copy in card
 //! memory the CPU maps (`Shadow::uploaded_copy`), and the whole object
 //! written there in place at first use and at a write lock's close, where
 //! that is as safe as the queued upload it replaces. First use adapted from
-//! ka1qux/clancy-larp b7352bf0, retaining the cut and copy guards here.
+//! ka1qux/clancy-vicecry b7352bf0, retaining the cut and copy guards here.
 //!
 //! The rule is the fed heap's (`crate::heapfeed::direct_may_write`), with
 //! the object as its one stripe: the newest submission whose take of the

@@ -4,7 +4,7 @@
 //! title's `ExecuteCommandLists` return as soon as host-side command lists are
 //! detached.
 //!
-//! Ported from LarpCity PR #5706 (`VICECRY_SUBMIT_AHEAD`, GPL-3.0-or-later) and
+//! Ported from the upstream fork PR #5706 (`VICECRY_SUBMIT_AHEAD`, GPL-3.0-or-later) and
 //! adapted to VICECRY's queue (`VecDeque<Held>`, `WAITING_LEN` mirror,
 //! `Releaser::Queue` pass accounting).
 //!
@@ -101,6 +101,11 @@ static DONE: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     /// True on the `vicecry-submit-ahead` worker thread.
     static WORKER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the caller is running on the `vicecry-submit-ahead` worker thread.
+pub(crate) fn on_worker() -> bool {
+    WORKER.get()
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Line> {

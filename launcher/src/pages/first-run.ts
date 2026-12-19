@@ -5,6 +5,7 @@ import { icons } from '../controls'
 import { renderNoticeActions, setNotice } from '../feedback'
 import { t } from '../i18n'
 import { saveConfig } from '../persistence'
+import { applySmoothSixteenDefaults, smallVramCard, smooth16Active } from '../smooth16'
 import { shadersReady } from '../preparation'
 import { el, isBusyProcess, tx } from '../render'
 import { state } from '../state'
@@ -37,11 +38,12 @@ export function firstRunReady(): boolean {
 }
 
 export function firstRunSubtitle(): string {
-  return t('VICECRY finds most things on its own.')
+  return t('ViceCry finds most things on its own.')
 }
 
 export function firstRunPlayHint(): string {
   if (requiredSetupFailure()) return t('Check the runner in System before playing.')
+  if (smooth16Active()) return t('Smooth 16 profile applied for your 4 GB card')
   return t('Finish setup to play')
 }
 
@@ -78,7 +80,7 @@ function setupBlocked(action: string): boolean {
   if (!state.firstRunPending || state.updateInstalling || state.setupBusy || finishing) return true
   if (action === 'finish' || action === 'skip') return false
   if ((action === 'gameDir' || action === 'vicecryExe') && state.pathStates[action].detail === 'Checking…') return true
-  return isBusyProcess() || state.runtimeBusy || (action === 'prepare' && state.modsBusy)
+  return isBusyProcess() || state.runtimeBusy || (action === 'prepare' && (state.modsBusy || !!state.runtimeAuto?.active))
 }
 
 // Starting a process or opening a picker can lock the controls without remounting Play.
@@ -105,12 +107,12 @@ function pathStep(key: SetupPath, current: boolean): string {
   const fixed = !game && facts && !facts.pickers.some(([id]) => id === key)
   const file = game && facts?.pickers.some(([id, type]) => id === key && type === 'fileOrDirectory')
   const path = (game && state.config.linux?.gameFile) || state.config.paths[key]
-  const title = file ? t('Choose your game folder or file') : game ? t('Choose your game folder') : done ? t('VICECRY core found') : t('VICECRY core')
+  const title = file ? t('Choose your game folder or file') : game ? t('Choose your game folder') : done ? t('ViceCry core found') : t('ViceCry core')
   const error = pathError?.key === key ? pathError.message : check.state === 'error' ? check.detail : ''
   const detail = done
     ? `<small><bdi dir="ltr" class="save-path">${esc(path)}</bdi>${check.version ? ' · ' + tx('Version {0}', check.version) : ''}</small>`
     : checking ? `<small>${tx('Checking…')}</small>`
-    : error ? '' : `<small>${file ? tx('Choose the game executable or its folder') : game ? tx('Select the folder where the game is installed.') : tx('Choose the VICECRY core from your installation.')}</small>`
+    : error ? '' : `<small>${file ? tx('Choose the game executable or its folder') : game ? tx('Select the folder where the game is installed.') : tx('Choose the ViceCry core from your installation.')}</small>`
   if (fixed && !done) {
     return step(2, current ? 'now' : 'later', title, checking ? detail : errorLine(error || t('Check the bundled core and extract the complete archive.')),
       facts.runtimeDir && !checking ? `<button type="button" class="btn sm" data-runner-action="repair"${runnerBlocked() ? ' disabled' : ''}>${tx('Use bundled core')}</button>` : '')
@@ -128,7 +130,7 @@ function pathIssue(key: 'dataDir' | 'cacheDir'): string {
   if (check.state === 'ok' || check.detail === 'Checking…') return ''
   const description = key === 'dataDir' ? t('Data directory: {0}', backendText(check.detail)) : t('Cache directory: {0}', backendText(check.detail))
   return `<div class="setup-extra-issue">${errorLine(description)}
-    <button type="button" class="link-btn" data-jump-settings="folders" data-focus-path="${key}">${tx('Fix in Settings')}</button>
+    <button type="button" class="link-btn" data-jump-settings="launcher" data-focus-path="${key}">${tx('Fix in Settings')}</button>
   </div>`
 }
 
@@ -219,7 +221,8 @@ function pcNote(): string {
 }
 
 export function renderFirstRunSetup(): string {
-  return `<section class="onboarding-card guided-setup" aria-label="${tx('Set up VICECRY')}">
+  return `<section class="onboarding-card guided-setup" aria-labelledby="setup-title">
+    <div class="page-head"><div><h1 id="setup-title">${tx('Set up ViceCry')}</h1><p>${esc(firstRunSubtitle())}</p></div></div>
     <ol class="setup-steps">
       ${pathStep('gameDir', true)}
       ${pathStep('vicecryExe', state.pathStates.gameDir.state === 'ok')}
@@ -236,8 +239,15 @@ async function finishSetup(): Promise<void> {
   finishing = true
   views.updateChrome()
   try {
+    // A small-VRAM card gets the Smooth 16 defaults before the first save so
+    // the very first run already starts on the stable-capped profile.
+    const smoothApplied = smallVramCard() && !smooth16Active()
+    await applySmoothSixteenDefaults()
     // A fully auto-detected installation may never have needed a config write.
     if (state.boot.firstRun) await saveConfig()
+    if (smoothApplied) {
+      setNotice(t('Smooth 16 profile applied: 16 FPS cap, Performance detail and a 3.5 GB VRAM limit for your 4 GB card. Change it any time in Settings.'), false)
+    }
     state.firstRunPending = false
     saves = undefined
     redrawSetup('topbar-launch')

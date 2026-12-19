@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
 };
@@ -75,11 +76,6 @@ mod ds_input {
     }
 }
 
-/// The VRAM Budget's lowest selectable value, in MiB (3 GB): below it the
-/// texture residency, the render targets and the frame-generation reserve no
-/// longer fit in any useful shape, so nothing below is offered or accepted.
-pub const VRAM_BUDGET_MIN_MB: u64 = 3072;
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LaunchOptions {
@@ -95,12 +91,14 @@ pub struct LaunchOptions {
     pub dlss_int8: String,
     pub rt: String,
     pub mip_bias: Option<f32>,
+    /// Zero lets the runtime choose based on the available CPU threads.
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub prepare_mode: String,
     pub perf_overlay: bool,
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
+    pub auto_runtimes: bool,
     pub game_language: String,
     pub ultrawide: bool,
     pub disable_native_mods: bool,
@@ -108,6 +106,8 @@ pub struct LaunchOptions {
     pub vsync: bool,
     pub async_compute: bool,
     pub weather_fix: bool,
+    /// Restore missing rainfall during free roam.
+    pub rain_fix: bool,
     pub gpu_crash_diagnostics: bool,
     #[serde(flatten, with = "ds_input")]
     pub ds_input: PlayStationInput,
@@ -116,11 +116,45 @@ pub struct LaunchOptions {
     pub ds_lightbar: String,
     pub ds_haptics: bool,
     pub dstorage_cache_gb: Option<u64>,
-    /// A frame rate cap handed to the title (`VICECRY_FRAME_RATE`); unset: the
-    /// title's own setting stands.
-    pub frame_rate: Option<u32>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+}
+
+impl LaunchOptions {
+    /// Strips machine- and user-local fields (DLL path, DLC entitlements,
+    /// language, mod/debug/window preferences) so shared profiles carry only
+    /// portable graphics and input tuning.
+    pub(crate) fn portable(&self) -> Self {
+        let defaults = Self::default();
+        Self {
+            mfg_unlocker: defaults.mfg_unlocker,
+            ultimate_edition: defaults.ultimate_edition,
+            vice_city_pack: defaults.vice_city_pack,
+            game_language: defaults.game_language,
+            disable_native_mods: defaults.disable_native_mods,
+            auto_minimize: defaults.auto_minimize,
+            auto_runtimes: defaults.auto_runtimes,
+            gpu_crash_diagnostics: defaults.gpu_crash_diagnostics,
+            ..self.clone()
+        }
+    }
+
+    /// Re-applies this machine's local and DLC fields onto a selected or
+    /// imported profile so switching/deleting never drops entitlements or
+    /// overwrites local paths.
+    pub(crate) fn with_local_from(&self, local: &Self) -> Self {
+        Self {
+            mfg_unlocker: local.mfg_unlocker.clone(),
+            ultimate_edition: local.ultimate_edition,
+            vice_city_pack: local.vice_city_pack,
+            game_language: local.game_language.clone(),
+            disable_native_mods: local.disable_native_mods,
+            auto_minimize: local.auto_minimize,
+            auto_runtimes: local.auto_runtimes,
+            gpu_crash_diagnostics: local.gpu_crash_diagnostics,
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for LaunchOptions {
@@ -138,12 +172,13 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
-            subrender_workers: 8,
+            subrender_workers: 0,
             lazy_pipelines: false,
             prepare_mode: "full".into(),
             perf_overlay: false,
             hide_pipeline_banner: false,
             auto_minimize: true,
+            auto_runtimes: true,
             game_language: "auto".into(),
             ultrawide: false,
             disable_native_mods: false,
@@ -151,6 +186,7 @@ impl Default for LaunchOptions {
             vsync: false,
             async_compute: true,
             weather_fix: false,
+            rain_fix: false,
             gpu_crash_diagnostics: false,
             ds_input: PlayStationInput::Auto,
             ds_triggers: true,
@@ -158,39 +194,8 @@ impl Default for LaunchOptions {
             ds_lightbar: "dynamic".into(),
             ds_haptics: true,
             dstorage_cache_gb: None,
-            frame_rate: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
-        }
-    }
-}
-
-/// PC Tuning: the performance mode the launcher applies while the game runs
-/// and restores afterwards ([`crate::pctuning`]). Everything off until the
-/// player turns it on; the pause list ships empty and protected names are
-/// refused no matter what the config says.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct PcTuning {
-    pub enabled: bool,
-    /// Switch to High performance for the session.
-    pub power_scheme: bool,
-    /// Game Mode on and Game DVR off for the session.
-    pub game_mode: bool,
-    /// Mark vicecry.exe as a high-performance GPU app (persistent).
-    pub gpu_preference: bool,
-    /// Image names (lower-case, without suffix) to pause during play.
-    pub suspend_processes: Vec<String>,
-}
-
-impl Default for PcTuning {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            power_scheme: true,
-            game_mode: true,
-            gpu_preference: true,
-            suspend_processes: Vec::new(),
         }
     }
 }
@@ -205,7 +210,7 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "vice".into(),
             colors: Default::default(),
         }
     }
@@ -216,14 +221,18 @@ fn default_language() -> String {
     "auto".into()
 }
 
-/// Launcher UI animations stay on unless the user turns them off. Older
-/// config files predate the switch, so the serde default keeps them animated.
-fn default_animations() -> bool {
-    true
-}
+// Shared with the importer's validation hints.
+pub(crate) const CONSOLES: &[&str] = &["series-x", "series-s"];
+pub(crate) const DLSS_PRESETS: &[&str] = &["default", "M", "L", "K", "J", "E", "D", "C", "B", "A"];
+pub(crate) const DLSS_INT8_MODES: &[&str] = &[
+    "off", "auto-precision", "auto-performance", "m-int8", "m-perf", "l-int8", "l-perf",
+];
+pub(crate) const PREPARE_MODES: &[&str] = &["full", "balanced", "fast"];
+pub(crate) const MAX_BUDGET_MB: u64 = u64::MAX >> 20;
+pub(crate) const MAX_CACHE_GB: u64 = u64::MAX >> 30;
 
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
-    "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
+    "auto", "ar", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ja", "ko",
 ];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
@@ -231,29 +240,28 @@ pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
     "pl-PL", "ko-KR", "zh-CN", "zh-TW",
 ];
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct SettingsProfile {
+    pub launch: LaunchOptions,
+    pub settings: settings::Values,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-// camelCase so the serialized keys match the launcher UI's `Config` type
-// (`pcTuning`, not `pc_tuning`) in both directions — the v1.0.0 build
-// serialized `pc_tuning` and the UI read `config.pcTuning`, which was
-// always `undefined` and crashed the PC Setup page.
-#[serde(default, rename_all = "camelCase")]
+#[serde(default)]
 pub struct Config {
     #[cfg(target_os = "linux")]
     pub(crate) linux: crate::platform::Options,
     pub paths: Paths,
     pub launch: LaunchOptions,
+    // The active profile lives in launch + settings.ini. Only inactive copies go in profiles.
+    #[serde(rename = "activeProfile", alias = "active_profile")]
+    pub active_profile: String,
+    pub profiles: BTreeMap<String, SettingsProfile>,
     pub theme: Theme,
     #[serde(default = "default_language")]
     pub language: String,
-    /// Old config files (written by the v1.0.0 build) carry `pc_tuning`;
-    /// accept it as an alias so an upgrade keeps the saved values.
-    #[serde(alias = "pc_tuning")]
-    pub pc_tuning: PcTuning,
     #[serde(rename = "rememberWindowState")]
     pub remember_window_state: bool,
-    /// Switch for the launcher's own UI animations (Settings → Launcher).
-    #[serde(default = "default_animations")]
-    pub animations: bool,
 }
 
 impl Default for Config {
@@ -263,29 +271,48 @@ impl Default for Config {
             linux: Default::default(),
             paths: Paths::default(),
             launch: LaunchOptions::default(),
+            active_profile: "Default".into(),
+            profiles: BTreeMap::new(),
             theme: Theme::default(),
             language: default_language(),
-            pc_tuning: PcTuning::default(),
             remember_window_state: true,
-            animations: true,
         }
     }
 }
 
 impl Config {
     pub fn initial(base: &Path) -> Self {
-        crate::platform::initial(base)
+        let mut config = crate::platform::initial(base);
+        config.migrate_profiles();
+        config
+    }
+
+    pub(crate) fn migrate_profiles(&mut self) -> bool {
+        if self.active_profile != "Default" {
+            return false;
+        }
+        // Do not rewrite an untouched legacy config just to add profile metadata.
+        let data = &self.paths.data_dir;
+        let customized = self.launch.portable() != LaunchOptions::default()
+            || (!data.as_os_str().is_empty()
+                && settings::load(data).map_or(true, |values| !values.is_empty()));
+        if customized {
+            self.active_profile = (1..)
+                .map(|index| format!("Profile {index}"))
+                .find(|name| !self.profiles.keys().any(|key| key.eq_ignore_ascii_case(name)))
+                .expect("a free profile name");
+        }
+        customized
     }
 
     /// Read saved settings without migrating anything. Updates use this while they
     /// own settings, and window restoration uses it before bootstrap takes the lock.
     pub fn read_saved(base: &Path) -> Result<Option<Self>> {
         let path = base.join("launcher-config.json");
-        match fs::read(&path) {
-            Ok(bytes) => {
-                // serde_json rejects a UTF-8 byte order mark, which Windows editors add.
-                let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-                serde_json::from_slice(json)
+        match fs::read_to_string(&path) {
+            Ok(json) => {
+                // Windows editors may add a UTF-8 byte order mark on each save.
+                serde_json::from_str(json.trim_start_matches('\u{feff}'))
                     .map(Some)
                     .with_context(|| format!("Reading {}", path.display()))
             }
@@ -303,25 +330,10 @@ impl Config {
                     .ok()
                     .and_then(|exe| exe.parent().map(Path::to_owned));
                 let mut dirty = crate::platform::migrate_core(&mut config.paths, beside.as_deref());
-                let clamped = config.launch.subrender_workers.clamp(5, 8);
-                if clamped != config.launch.subrender_workers {
-                    config.launch.subrender_workers = clamped;
+                let workers = config.launch.subrender_workers;
+                if workers != 0 && !(5..=8).contains(&workers) {
+                    config.launch.subrender_workers = workers.clamp(5, 8);
                     dirty = true;
-                }
-                // The VRAM Budget's floor: 3 GB. Below that the texture
-                // residency, the render targets and the frame-generation
-                // reserve no longer fit in any useful shape, so the slider
-                // and the presets never offer it, and an old config or a
-                // hand-edited one is raised to it (a `dirty` save writes the
-                // raised value back, so the UI and the file agree). A cap
-                // above the card's own memory is harmless: the engine takes
-                // the smaller of the two (`smallcard::own_memory`), and a
-                // bigger card is allowed a bigger budget.
-                if let Some(mb) = config.launch.card_budget {
-                    if mb != 0 && mb < VRAM_BUDGET_MIN_MB {
-                        config.launch.card_budget = Some(VRAM_BUDGET_MIN_MB);
-                        dirty = true;
-                    }
                 }
                 if config.launch.rt != "hardware" {
                     config.launch.rt = "hardware".into();
@@ -335,7 +347,7 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
-                if dirty {
+                if config.migrate_profiles() || dirty {
                     let _ = config.save(base);
                 }
                 Ok(config)
@@ -363,7 +375,7 @@ impl Config {
         self.linux.overrides()?;
         let options = &self.launch;
         ensure!(
-            matches!(options.console.as_str(), "series-x" | "series-s"),
+            CONSOLES.contains(&options.console.as_str()),
             "Choose a console"
         );
         ensure!(
@@ -378,23 +390,11 @@ impl Config {
             "Choose a supported resolution"
         );
         ensure!(
-            matches!(
-                options.dlss_preset.as_str(),
-                "default" | "M" | "L" | "K" | "J" | "E" | "D" | "C" | "B" | "A"
-            ),
+            DLSS_PRESETS.contains(&options.dlss_preset.as_str()),
             "Choose a supported DLSS preset"
         );
         ensure!(
-            matches!(
-                options.dlss_int8.as_str(),
-                "off"
-                    | "auto-precision"
-                    | "auto-performance"
-                    | "m-int8"
-                    | "m-perf"
-                    | "l-int8"
-                    | "l-perf"
-            ),
+            DLSS_INT8_MODES.contains(&options.dlss_int8.as_str()),
             "Choose a supported DLSS INT8 mode"
         );
         ensure!(
@@ -414,32 +414,32 @@ impl Config {
             "Mip bias must be a finite number"
         );
         ensure!(
-            matches!(options.prepare_mode.as_str(), "full" | "balanced" | "fast"),
+            PREPARE_MODES.contains(&options.prepare_mode.as_str()),
             "Choose a supported shader preparation mode"
         );
         ensure!(
-            (5..=8).contains(&options.subrender_workers),
-            "Subrender workers must be between 5 and 8"
+            matches!(options.subrender_workers, 0 | 5..=8),
+            "Choose Auto to match your CPU or select 5 to 8 rendering threads."
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),
             ("Card budget", options.card_budget),
         ] {
             ensure!(
-                value.is_none_or(|amount| (1..=(u64::MAX >> 20)).contains(&amount)),
+                value.is_none_or(|amount| (1..=MAX_BUDGET_MB).contains(&amount)),
                 "{label} must be a positive number of MB"
             );
         }
         ensure!(
             options
                 .dstorage_cache_gb
-                .is_none_or(|amount| amount <= (u64::MAX >> 30)),
+                .is_none_or(|amount| amount <= MAX_CACHE_GB),
             "DirectStorage cache cap is too large"
         );
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
+                "ember" | "obsidian" | "paper" | "vice" | "ocean" | "leonida" | "zinc" | "chalk"
             ),
             "Unknown theme"
         );
@@ -463,7 +463,14 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
 }
 
 fn is_in_source_tree(path: &Path) -> bool {
-    path.ancestors().any(|dir| dir.join(".vicecry-root").is_file())
+    // Test fixtures can live under the checkout when TMP is on the build drive.
+    // Still check markers inside each fixture, including the path picker contract.
+    #[cfg(test)]
+    let temp = env::temp_dir().canonicalize().ok();
+    let mut ancestors = path.ancestors();
+    #[cfg(test)]
+    let mut ancestors = ancestors.by_ref().take_while(|dir| Some(*dir) != temp.as_deref());
+    ancestors.any(|dir| dir.join(".vicecry-root").is_file())
 }
 
 pub fn writable_dir(path: &Path) -> Result<PathBuf> {
@@ -476,7 +483,7 @@ pub fn writable_dir(path: &Path) -> Result<PathBuf> {
     ensure!(resolved.is_dir(), "{} is a file", parent.display());
     ensure!(
         !is_in_source_tree(&resolved),
-        "Choose a folder outside the VICECRY source tree"
+        "Choose a folder outside the ViceCry source tree"
     );
     Ok(path)
 }
@@ -484,7 +491,7 @@ pub fn writable_dir(path: &Path) -> Result<PathBuf> {
 pub fn data_dir(path: &Path) -> Result<PathBuf> {
     ensure!(
         !path.as_os_str().is_empty(),
-        "Choose the data directory in Settings → Folders first."
+        "Choose the data directory in Settings → Launcher → Folders first."
     );
     let dir = writable_dir(path)?;
     writable_dir(&dir.join("7952987A"))?;
@@ -500,12 +507,12 @@ pub fn validate_runner_target(path: &Path) -> Result<()> {
 
 fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
     const LAUNCHER: &str =
-        "That is the launcher itself. Check the VICECRY core in Settings → Folders.";
+        "That is the launcher itself. Check the ViceCry core in Settings → Launcher → Folders.";
     for candidate in std::iter::once(path).chain(resolved) {
         if let Some(name) = candidate.file_name() {
             ensure!(
                 !name.eq_ignore_ascii_case(GAME_EXE),
-                "Check the VICECRY core in Settings → Folders."
+                "Check the ViceCry core in Settings → Launcher → Folders."
             );
             ensure!(
                 !name.eq_ignore_ascii_case("vicecry-launcher.exe")
@@ -536,7 +543,7 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
                     && path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-                "Check the VICECRY core in Settings → Folders."
+                "Check the ViceCry core in Settings → Launcher → Folders."
             );
             validate_runner_target(path)?;
         }
@@ -576,16 +583,27 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
 
 #[cfg(any(windows,test))]
 pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
+    migrate_core_for_build(paths, beside, env!("VICECRY_BUILD_ID"))
+}
+
+#[cfg(any(windows,test))]
+fn migrate_core_for_build(paths: &mut Paths, beside: Option<&Path>, build: &str) -> bool {
+    // A release must not persist an unverified replacement before the UI can
+    // present the choice. Local dev builds have no comparable release stamp.
+    let replacement = |path: &Path| {
+        validate_path("vicecryExe", path).is_ok()
+            && (build == "dev" || crate::updater::installed_build_id(path).as_deref() == Some(build))
+    };
     let is_legacy_name = paths
         .vicecry_exe
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("larp.exe"));
+        .is_some_and(|n| n.eq_ignore_ascii_case("vicecry.exe"));
     if is_legacy_name
         && let Some(parent) = paths.vicecry_exe.parent()
     {
         let sibling = parent.join("vicecry.exe");
-        if sibling.is_file() {
+        if replacement(&sibling) {
             paths.vicecry_exe = sibling;
             return true;
         }
@@ -594,7 +612,7 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
         && let Some(dir) = beside
     {
         let beside_vicecry = dir.join("vicecry.exe");
-        if beside_vicecry.is_file() {
+        if replacement(&beside_vicecry) {
             paths.vicecry_exe = beside_vicecry;
             return true;
         }
@@ -605,6 +623,18 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_runtimes_defaults_on_and_round_trips_without_forking_default() {
+        let mut config: Config = serde_json::from_str(r#"{"launch":{"autoMinimize":false}}"#).unwrap();
+        assert!(config.launch.auto_runtimes);
+        config.launch.auto_runtimes = false;
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["launch"]["autoRuntimes"], false);
+        let mut restored: Config = serde_json::from_value(saved).unwrap();
+        assert!(!restored.launch.auto_runtimes);
+        assert!(!restored.migrate_profiles());
+    }
 
     #[test]
     fn runner_check_uses_both_selected_and_resolved_names() {
@@ -665,6 +695,43 @@ mod tests {
     }
 
     #[test]
+    fn seeds_default_for_new_users_and_preserves_legacy_settings_in_profile_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().active_profile, "Default");
+        let data = dir.path().join("data");
+        let path = settings::path(&data);
+        settings::atomic_write(&path, b"[picture]\nupscaler = dlss\n").unwrap();
+        let legacy = serde_json::json!({ "paths": { "dataDir": data }, "launch": { "vsync": true } });
+        fs::write(dir.path().join("launcher-config.json"), legacy.to_string()).unwrap();
+
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.active_profile, "Profile 1");
+        assert!(loaded.launch.vsync);
+        assert!(!loaded.profiles.contains_key("Default"));
+        assert_eq!(settings::load(&data).unwrap()["upscaler"], "dlss");
+        assert_eq!(Config::load(dir.path()).unwrap(), loaded);
+    }
+
+    #[test]
+    fn migrates_launch_or_ini_customizations_independently_and_skips_local_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let file = base.join("launcher-config.json");
+        let data = base.join("data");
+        for (launch, ini, expected) in [
+            (serde_json::json!({"mfgUnlocker":"local.dll"}), "", "Default"),
+            (serde_json::json!({"mipBias":-0.5}), "", "Profile 1"),
+            (serde_json::json!({}), "frame_warp = on\n", "Profile 1"),
+        ] {
+            settings::atomic_write(&settings::path(&data), ini.as_bytes()).unwrap();
+            fs::write(&file, serde_json::json!({"paths":{"dataDir":data},"launch":launch}).to_string()).unwrap();
+            let loaded = Config::load(base).unwrap();
+            assert_eq!(loaded.active_profile, expected);
+            assert_eq!(Config::load(base).unwrap(), loaded);
+        }
+    }
+
+    #[test]
     fn dlss_int8_defaults_to_off_and_validates_modes() {
         let mut config: Config =
             serde_json::from_str(r#"{"launch": {"dlssPreset": "K"}}"#).unwrap();
@@ -696,6 +763,7 @@ mod tests {
             ("{}", "auto"),
             (r#"{"language":"en"}"#, "en"),
             (r#"{"language":"ar"}"#, "ar"),
+            (r#"{"language":"ja"}"#, "ja"),
             (r#"{"language":"unknown"}"#, "auto"),
         ] {
             fs::write(&path, json).unwrap();
@@ -710,14 +778,19 @@ mod tests {
     fn loads_a_config_saved_with_a_utf8_bom() {
         // Windows PowerShell and older Notepad write UTF-8 with a byte order mark.
         let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("launcher-config.json"),
-            "\u{feff}{\"language\":\"de\",\"launch\":{\"console\":\"series-x\"}}",
-        )
-        .unwrap();
-        let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.language, "de");
-        assert_eq!(loaded.launch.console, "series-x");
+        let data = dir.path().join("custom data");
+        let json = serde_json::json!({
+            "paths": { "dataDir": data },
+            "language": "de",
+            "launch": { "console": "series-x" }
+        });
+        for prefix in ["\u{feff}", "\u{feff}\u{feff}"] {
+            fs::write(dir.path().join("launcher-config.json"), format!("{prefix}{json}")).unwrap();
+            let loaded = Config::load(dir.path()).unwrap();
+            assert_eq!(loaded.paths.data_dir, data);
+            assert_eq!(loaded.language, "de");
+            assert_eq!(loaded.launch.console, "series-x");
+        }
     }
 
     #[test]
@@ -733,12 +806,31 @@ mod tests {
     }
 
     #[test]
+    fn release_migration_never_persists_an_unverified_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled = dir.path().join("vicecry.exe");
+        let current = "926b76cb0a93-20261215054955";
+        for name in ["missing.exe", "vicecry.exe"] {
+            let original = dir.path().join(name);
+            let mut paths = Paths { vicecry_exe: original.clone(), ..Paths::default() };
+            for bytes in ["unstamped", "MZ\0VICECRY-BUILD-ID:88d765f72692-20261211220843;"] {
+                fs::write(&bundled, bytes).unwrap();
+                assert!(!migrate_core_for_build(&mut paths, Some(dir.path()), current));
+                assert_eq!(paths.vicecry_exe, original);
+            }
+            fs::write(&bundled, format!("MZ\0VICECRY-BUILD-ID:{current};")).unwrap();
+            assert!(migrate_core_for_build(&mut paths, Some(dir.path()), current));
+            assert_eq!(paths.vicecry_exe, bundled);
+        }
+    }
+
+    #[test]
     fn migrates_legacy_vicecry_exe_to_vicecry_exe() {
         let dir = tempfile::tempdir().unwrap();
-        let legacy = dir.path().join("larp.exe");
+        let legacy = dir.path().join("vicecry.exe");
         let vicecry = dir.path().join("vicecry.exe");
         fs::write(&legacy, b"old").unwrap();
-        fs::write(&vicecry, b"new").unwrap();
+        fs::write(&vicecry, format!("MZ\0VICECRY-BUILD-ID:{};", env!("VICECRY_BUILD_ID"))).unwrap();
         let mut paths = Paths {
             vicecry_exe: legacy,
             ..Paths::default()
@@ -751,6 +843,7 @@ mod tests {
     fn config_round_trips_paths_launch_and_palette() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::initial(dir.path());
+        config.active_profile = "Profile 1".into();
         config.launch.resolution = "2560x1440".into();
         config.launch.card_budget = Some(6144);
         config.theme.preset = "paper".into();
@@ -769,45 +862,6 @@ mod tests {
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
         );
-    }
-
-    #[test]
-    fn a_vram_budget_below_three_gib_is_raised_when_the_config_is_read() {
-        // The slider and the presets never offer less than 3 GB; a config
-        // that names less (an old file, a hand edit) is raised and written
-        // back, so the UI and the file agree.
-        let dir = tempfile::tempdir().unwrap();
-        let mut saved = Config::initial(dir.path());
-        saved.launch.card_budget = Some(2048);
-        fs::write(
-            dir.path().join("launcher-config.json"),
-            serde_json::to_vec_pretty(&saved).unwrap(),
-        )
-        .unwrap();
-        let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.launch.card_budget, Some(VRAM_BUDGET_MIN_MB));
-        assert_eq!(
-            Config::load(dir.path()).unwrap(),
-            loaded,
-            "the raised value is saved: reading it again is stable"
-        );
-        // A budget at the floor, and Auto (None), stand.
-        let mut at_floor = Config::initial(dir.path());
-        at_floor.launch.card_budget = Some(VRAM_BUDGET_MIN_MB);
-        fs::write(
-            dir.path().join("launcher-config.json"),
-            serde_json::to_vec_pretty(&at_floor).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(Config::load(dir.path()).unwrap().launch.card_budget, Some(VRAM_BUDGET_MIN_MB));
-        let mut auto = Config::initial(dir.path());
-        auto.launch.card_budget = None;
-        fs::write(
-            dir.path().join("launcher-config.json"),
-            serde_json::to_vec_pretty(&auto).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(Config::load(dir.path()).unwrap().launch.card_budget, None);
     }
 
     #[cfg(windows)]

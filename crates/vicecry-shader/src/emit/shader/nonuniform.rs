@@ -1,4 +1,4 @@
-//! Adapted from ka1qux/clancy-larp d2050385 (CLANCY_HEAP_NONUNIFORM).
+//! Adapted from ka1qux/clancy-vicecry d2050385 (CLANCY_HEAP_NONUNIFORM).
 //! The workaround is program-specific. Forcing every dynamic index can
 //! crash the driver on other generations of Radeon hardware.
 

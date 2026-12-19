@@ -71,43 +71,10 @@ pub(crate) fn parse(value: &str) -> Mode {
     }
 }
 
-/// The mode configured by `VICECRY_MIP_BIAS` at startup. Unset: `auto-soft`
-/// while a card-memory budget is named (`VICTORY_VRAM_BUDGET_MB`, the
-/// launcher's VRAM Budget), off as before without one. A budgeted run renders
-/// a smaller scene for the upscaler, and without a bias its texture LOD chain
-/// is sampled at the display's rate: distant and fine detail shimmers and
-/// flickers. The soft bound (`log2(render/display)`, NVIDIA Programming Guide
-/// 3.5's `DlssMipLevelBias` without its extra `- 1.0`, Intel's XeSS and AMD's
-/// FSR formula) is the conservative one: it keeps the minification chain
-/// sampled one mip coarser than the native ratio asks, which calms the
-/// shimmer without visibly softening near textures, and it goes back to
-/// nothing wherever the upscaler is off. A value of the switch, of course,
-/// decides as before.
+/// The mode configured by `VICECRY_MIP_BIAS` at startup.
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        match std::env::var(SWITCH).ok().as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-            Some(v) => parse(v),
-            None => {
-                let budgeted = std::env::var("VICTORY_VRAM_BUDGET_MB")
-                    .is_ok_and(|v| !v.trim().is_empty());
-                if budgeted {
-                    tracing::info!(
-                        "textures: VICECRY_MIP_BIAS is auto-soft while a VRAM budget is set (the smaller scene \
-                         samples its mip chain at the display's rate and shimmers otherwise; set the switch to \
-                         change it)"
-                    );
-                }
-                default_mode(budgeted)
-            }
-        }
-    })
-}
-
-/// The mode where the switch names nothing: `auto-soft` for a budgeted run
-/// (see [`mode`]), off as before without a budget. On its own for a test.
-fn default_mode(budgeted: bool) -> Mode {
-    if budgeted { Mode::AutoSoft } else { Mode::Off }
+    *MODE.get_or_init(|| std::env::var(SWITCH).map_or(Mode::Off, |v| parse(&v)))
 }
 
 /// Updates the render-to-display width ratio used by `VICECRY_MIP_BIAS=auto`
@@ -166,7 +133,9 @@ enum Verdict {
 fn apply(mut desc: D3D12_SAMPLER_DESC, offset: f32) -> (D3D12_SAMPLER_DESC, Verdict) {
     let filter = desc.Filter.0;
     let reduction = (filter >> 7) & 3;
-    let verdict = if reduction == 1 || desc.ComparisonFunc != D3D12_COMPARISON_FUNC_NEVER {
+    // D3D12 selects comparison sampling through Filter. Ordinary filters can carry
+    // an unused ComparisonFunc, including ALWAYS from CreateSamplerX.
+    let verdict = if reduction == 1 {
         Verdict::Comparison
     } else if reduction != 0 {
         Verdict::Reduction
@@ -303,16 +272,6 @@ mod tests {
     }
 
     #[test]
-    fn without_a_switch_a_budget_names_the_soft_default() {
-        // The launcher's VRAM Budget (`VICTORY_VRAM_BUDGET_MB`) turns the
-        // soft bias on for its run; without one nothing changes.
-        assert_eq!(default_mode(true), Mode::AutoSoft);
-        assert_eq!(default_mode(false), Mode::Off);
-        // A budget whose value is empty counts as none of it.
-        assert_eq!(parse("  "), Mode::Off);
-    }
-
-    #[test]
     fn the_offsets_follow_the_guide() {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
         let r = |render: f32, display: f32| Some(render / display);
@@ -350,6 +309,48 @@ mod tests {
         // A bias already at the end the offset pushes towards stays.
         let at_min = desc(|w| w[11] = (-16.0f32).to_bits());
         assert_eq!(apply(at_min, -1.0).1, Verdict::Same);
+    }
+
+    #[test]
+    fn normal_filters_ignore_unused_comparison_functions() {
+        // CreateSamplerX maps ALWAYS to an ordinary filter. CreateSampler
+        // can also carry an unused comparison function on a plain filter.
+        for (min, mag) in [(1, 1), (3, 3)] {
+            let plain = desc(|w| (w[1], w[2], w[16]) = (mag, min, 8));
+            assert_eq!(plain.ComparisonFunc, D3D12_COMPARISON_FUNC_ALWAYS);
+            for func in 1..=8 {
+                let mut input = plain;
+                input.ComparisonFunc = D3D12_COMPARISON_FUNC(func);
+                for bias in [-0.5, 0.5] {
+                    let (out, verdict) = apply(input, bias);
+                    assert_eq!(verdict, Verdict::Changed);
+                    assert_eq!(
+                        out,
+                        D3D12_SAMPLER_DESC {
+                            MipLODBias: bias,
+                            ..input
+                        }
+                    );
+                }
+                assert_eq!(apply(input, 0.0).0, input);
+            }
+        }
+    }
+
+    #[test]
+    fn comparison_and_reduction_filters_always_keep_their_bias() {
+        for mode in 0..=2 {
+            let mut input = desc(|w| (w[5], w[11], w[16]) = (mode, 0.25f32.to_bits(), 4));
+            let expected = if mode == 0 {
+                Verdict::Comparison
+            } else {
+                Verdict::Reduction
+            };
+            for func in 1..=8 {
+                input.ComparisonFunc = D3D12_COMPARISON_FUNC(func);
+                assert_eq!(apply(input, -1.0), (input, expected));
+            }
+        }
     }
 
     #[test]

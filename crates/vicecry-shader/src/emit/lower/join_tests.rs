@@ -1,4 +1,4 @@
-//! Descriptor joins after a per-lane skip (VICECRY #455, larp-amd #419).
+//! Descriptor joins after a per-lane skip (ViceCry #455, vicecry-amd #419).
 
 use super::int_image_load_tests::{image_load_2d, image_program, s_load_dwordx8};
 use crate::emit::lower::{

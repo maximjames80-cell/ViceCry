@@ -6,25 +6,42 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { launcherScript, modules, statements } from './launcher-source.mjs'
 import {
-  launchFields, dualsenseFields, advancedEngineFields, graphicsTabFields, friendlyDescriptions, allowsNative, renderDimensions, segmentedTitleControls,
-  advancedGroups, runtimeHighlights, keybindGroups, sprintModeOptions, promptStyleOptions, autoCenterOptions, autoPadLayoutControl, pathsReady,
+  upscalingTabFields, titleSwitchOff, decorationResolution,
+  launchFields, dualsenseFields, advancedEngineFields, friendlyDescriptions, allowsNative, defaultUpscalerMode, renderDimensions, segmentedTitleControls,
+  advancedGroups, runtimeHighlights, keybindGroups, sprintModeOptions, promptStyleOptions, autoCenterOptions, hdrSliderFields, autoPadLayoutControl, pathsReady,
 } from '../src/controls.ts'
 import { getLanguage, LAUNCHER_LANGUAGES, setLanguage, systemLocale, t } from '../src/i18n.ts'
 import { PALETTE_PRESETS } from '../src/palette.ts'
 import { bindingConflicts } from '../src/pages/settings/bindings.ts'
+import { settingCopy } from '../src/pages/settings/copy.ts'
 import { ShaderStats } from '../src/shaderStats.ts'
 
 // Resolve the extensionless imports that Vite normally handles.
 registerHooks({
   resolve(specifier, context, next) {
-    return next(specifier.startsWith('./locales/') || specifier === './i18n' ? specifier + '.ts' : specifier, context)
+    return next(specifier.startsWith('.') && !specifier.endsWith('.ts') ? specifier + '.ts' : specifier, context)
   },
 })
+const { groups } = await import('../src/pages/settings/sections.ts')
 const { backendText } = await import('../src/backend-text.ts')
 const { esc, renderChoices, renderSwitch } = await import('../src/ui.ts')
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const languages = LAUNCHER_LANGUAGES.map(([code]) => code).filter(code => !['en', 'auto'].includes(code))
 globalThis.document = { documentElement: {} }
+
+test('native shader warnings keep the affected paths and point to the localized controls', async () => {
+  const missing = 'Incomplete bundled shader pack (16 missing) in F:/old (backup)/shader-replace. This is the shader-replace folder next to the selected vicecry.exe: restore it from the matching ViceCry release, or select the vicecry.exe of the new release in Settings → Launcher → Folders → ViceCry core. Missing files: test.dxil'
+  const foreign = 'Warning: found 2 foreign file(s) in shader-replace. Foreign shader packs can cause missing pipelines or a black 3D world. Open System → Health → Remove foreign shaders to clean it.'
+  for (const lang of languages) {
+    await setLanguage(lang, null)
+    const message = backendText(missing)
+    for (const detail of ['16', 'F:/old (backup)/shader-replace', 'test.dxil', t('Folders'), t('ViceCry core')]) {
+      assert.ok(message.includes(detail), lang + ' ' + detail)
+    }
+    assert.ok(backendText(foreign).includes(t('Health')), lang)
+  }
+  await setLanguage('en', null)
+})
 
 test('Windows display language, regional aliases and manual overrides', async () => {
   for (const [tag, expected] of [
@@ -32,6 +49,7 @@ test('Windows display language, regional aliases and manual overrides', async ()
     ['zh-HK', 'zh-TW'], ['zh-Hans-HK', 'zh-CN'], ['zh-Hant', 'zh-TW'], ['xx', 'en'],
   ]) assert.equal(systemLocale([tag]), expected)
   assert.equal(systemLocale(['?', 'ko-KR']), 'ko')
+  assert.equal(systemLocale(['ja-JP']), 'ja')
   assert.equal(await setLanguage('auto', 'ar-EG'), 'auto')
   assert.deepEqual(document.documentElement, { lang: 'ar', dir: 'rtl' })
   assert.match(t('Play'), /\p{Script=Arabic}/u)
@@ -54,6 +72,52 @@ test('Game Default labels only the upscaler and preserves the saved off value', 
   assert.equal(renderDimensions('series-s', 'default', 'native', button('upscaler').value, true), '')
 })
 
+test('DLSS sharpener keeps RCAS as default and selects NIS in every language', async () => {
+  const key = 'upscaler_sharpener'
+  const options = segmentedTitleControls[key]
+  assert.deepEqual(options.map(o => [o.value, o.label]), [['default', 'RCAS'], ['cas', 'CAS'], ['nis', 'NIS']])
+  for (const code of languages) {
+    await setLanguage(code, null)
+    const hint = t(friendlyDescriptions[key])
+    assert.notEqual(hint, friendlyDescriptions[key], code)
+    for (const { label } of options) assert.ok(hint.includes(label), code)
+    for (const current of ['default', 'rcas', 'cas', 'nis']) {
+      const html = renderChoices('setting', key, 'Sharpener', current, options)
+      const checked = [...html.matchAll(/data-seg-value="([^"]+)"\s+aria-checked="true"/g)]
+      assert.deepEqual(checked.map(m => m[1]), [current === 'rcas' ? 'default' : current], code)
+    }
+  }
+})
+
+test('FSR offers NIS on Radeon and RTX without changing the saved DLSS filter', () => {
+  const key = 'upscaler_sharpener'
+  const names = ['renderSegmentedHtml', 'getFieldDimState']
+  const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  const values = { upscaler: 'fsr', upscaler_sharpening: '0.5' }
+  const context = {
+    config: { launch: {} }, definitions: new Map(),
+    settingValue: key => values[key], hdrSliderFields, renderChoices, t,
+  }
+  runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), context)
+  for (const nvidia of [false, true]) {
+    context.isNvidiaGpu = () => nvidia
+    for (const up of ['fsr', 'default', 'off', 'xess']) {
+      values.upscaler = up
+      assert.equal(context.getFieldDimState(key).disabled, ['off', 'xess'].includes(up))
+      const render = value => context.renderSegmentedHtml('setting', key, value, segmentedTitleControls[key])
+      assert.match(render('nis'), /data-seg-value="nis"\s+aria-checked="true"/)
+      if (up === 'fsr' || !nvidia) {
+        assert.doesNotMatch(render('cas'), /data-seg-value="cas"/)
+        assert.match(render('cas'), /data-seg-value="default"\s+aria-checked="true"/)
+      }
+    }
+  }
+  values.upscaler = 'dlss'
+  assert.match(context.renderSegmentedHtml('setting', key, 'cas', segmentedTitleControls[key]), /data-seg-value="cas"\s+aria-checked="true"/)
+  values.upscaler_sharpening = 'off'
+  assert.ok(context.getFieldDimState(key).disabled)
+})
+
 test('Series S native mode matches supported DLSS output sizes', () => {
   for (const mode of ['dlss', 'default']) {
     for (const size of ['default', '1280x720', '1280x800', '1664x936', '1680x1050', '1920x1080', '1920x1200', '2560x1440']) assert.ok(allowsNative('series-s', size, mode, true))
@@ -68,7 +132,7 @@ test('DLSS preview follows the output resolution on both profiles', () => {
   for (const profile of ['series-s', 'series-x']) {
     for (const [mode, size] of Object.entries({
       native: '1920×1080', 'ultra quality': '1472×832', quality: '1280×720',
-      balanced: '1120×624', performance: '960×544', 'ultra performance': '640×368', default: '960×544',
+      balanced: '1120×624', performance: '960×544', 'ultra performance': '640×368',
     })) assert.equal(renderDimensions(profile, '1920x1080', mode, 'dlss', true), size)
   }
   assert.equal(renderDimensions('series-s', '3440x1440', 'balanced', 'dlss', true), '2000×832')
@@ -82,6 +146,163 @@ test('DLSS preview follows the output resolution on both profiles', () => {
   assert.equal(renderDimensions('series-x', 'default', 'native', 'dlss', true), '3840×2160')
   assert.equal(renderDimensions('series-s', 'default', 'performance', 'fsr', true), '960×544')
   assert.equal(renderDimensions('series-s', 'default', 'performance', 'off', true), '')
+})
+
+test('Auto with Ultrawide previews the native display size and its Series S native limit', () => {
+  const wide = { displayWidth: 3840, displayHeight: 1600 }
+  const preview = (profile, mode, display, ultrawide) => renderDimensions(profile, 'default', mode, 'dlss', true, display, ultrawide)
+  assert.equal(preview('series-x', 'native', wide, true), '3840×1600')
+  assert.equal(preview('series-x', 'performance', wide, true), '1920×800')
+  assert.equal(preview('series-x', 'native', wide, false), '3440×1440')
+  assert.equal(preview('series-x', 'native', { displayWidth: 5120, displayHeight: 2160 }, true), '5120×2160')
+  assert.ok(allowsNative('series-s', 'default', 'dlss', true, wide, false))
+  assert.ok(!allowsNative('series-s', 'default', 'dlss', true, wide, true))
+  assert.ok(allowsNative('series-s', 'default', 'dlss', true, { displayWidth: 1920, displayHeight: 1080 }, true))
+  assert.equal(preview('series-s', 'native', wide, true), preview('series-s', 'quality', wide, true))
+})
+
+test('Auto follows the console for all host backends while explicit Performance and TAAU stay separate', () => {
+  for (const [backend, nvidia] of [['dlss', true], ['fsr', false], ['xess', false], ['default', true], ['default', false]]) {
+    for (const profile of ['series-x', 'series-s', 'series-x']) {
+      const seriesS = profile === 'series-s'
+      const preview = (resolution, mode) => renderDimensions(profile, resolution, mode, backend, nvidia)
+      for (const mode of ['default', 'auto']) {
+        assert.equal(preview('default', mode), seriesS ? '1280×720' : '1920×1088')
+        assert.equal(preview('1920x1080', mode), seriesS ? '1280×720' : '960×544')
+        assert.equal(preview('3840x2160', mode), seriesS ? '2560×1440' : '1920×1088')
+        assert.equal(renderDimensions(profile, '1920x1080', mode, 'off', nvidia), '')
+      }
+      assert.equal(preview('1920x1080', 'performance'), '960×544')
+      assert.equal(preview('1920x1080', 'quality'), '1280×720')
+      assert.equal(preview('3440x1440', 'performance'), '1728×720')
+    }
+  }
+})
+
+test('localized Auto selection follows profile changes without overwriting the saved choice', async () => {
+  const names = ['renderUpscalerModeSelectHtml', 'displayChoice', 'choicesFor', 'nativeAvailable',
+    'formatChoiceLabel', 'settingValue', 'setLaunchOptionValue', 'launchChoiceLabel']
+  const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  const cases = statements.find(node => ts.isVariableStatement(node) && node.declarationList.declarations[0].name.getText() === 'TITLE_CASE')
+  const launch = { console: 'series-x', resolution: '1920x1080' }
+  const values = { upscaler: 'dlss' }
+  let html
+  const state = {
+    config: { launch }, values, definitions: new Map(), pendingSettingWrites: {}, launchFields,
+    t, esc, tx: (...args) => esc(t(...args)), icons: {}, getLanguage, isNvidiaGpu: () => true,
+    allowsNative, defaultUpscalerMode, renderDimensions, saveConfig: async () => {},
+    refreshSettingsViewPreservingFocus() { html = state.renderUpscalerModeSelectHtml('quick-upscaler-mode') },
+  }
+  runInNewContext(launcherScript([cases, ...functions].map(node => node.getText()).join('\n')), state)
+  assert.equal(languages.length, 13)
+  for (const code of ['en', ...languages]) {
+    await setLanguage(code, null)
+    const hint = t(friendlyDescriptions.upscaler_mode)
+    if (code !== 'en') assert.notEqual(hint, friendlyDescriptions.upscaler_mode, code)
+    assert.ok(hint.trim(), code)
+    for (const profile of ['series-x', 'series-s', 'series-x']) {
+      state.setLaunchOptionValue('console', profile)
+      const seriesS = profile === 'series-s'
+      const label = t('Auto ({0})', t(seriesS ? 'Quality' : 'Performance'))
+      const size = seriesS ? '1280×720' : '960×544'
+      assert.ok(html.includes(`value="default" selected>${esc(label)} · \u2066${size}\u2069</option>`), code)
+      assert.equal(values.upscaler_mode, undefined)
+    }
+    values.upscaler_mode = 'performance'
+    state.setLaunchOptionValue('console', 'series-s')
+    assert.ok(html.includes(`value="performance" selected>${esc(t('Performance'))} · \u2066960×544\u2069`), code)
+    assert.equal(values.upscaler_mode, 'performance')
+    delete values.upscaler_mode
+    values.upscaler = 'off'
+    const disabled = state.renderUpscalerModeSelectHtml('setting-upscaler_mode', true)
+    assert.ok(disabled.includes('disabled') && !disabled.includes('×'), code)
+    values.upscaler = 'dlss'
+  }
+  await setLanguage('en', null)
+})
+
+test('texture controls explain defaults and retain numeric values in every language', async () => {
+  const names = ['renderLaunchFieldRow', 'renderTitleSettingRow', 'handleLaunchInput', 'formatChoiceLabel']
+  const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  const launch = { mipBias: null, streamBudget: null }
+  const bias = launchFields.find(field => field.key === 'mipBias')
+  const stream = launchFields.find(field => field.key === 'streamBudget')
+  const def = {
+    key: 'decoration_resolution_shift', label: 'Decoration texture shift', advanced: true,
+    choices: ['0', '1', '2', '3'],
+  }
+  const state = {
+    config: { launch }, launchFields, HTMLInputElement: class {}, icons: {}, TITLE_CASE: {},
+    setLaunchOptionValue(key, value) { launch[key] = value },
+    getFieldDimState: () => ({ disabled: false }), isLaunchModified: () => false,
+    isTitleModified: () => false, isBinarySwitchDef: () => false, percentageKeys: new Set(),
+    titleSwitchOff, segmentedTitleControls, friendlyDescriptions, decorationResolution, hdrSliderFields,
+    t, esc, tx: (...args) => esc(t(...args)),
+  }
+  runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
+  const enter = (field, value) => state.handleLaunchInput(Object.assign(new state.HTMLInputElement(), {
+    type: 'number', value, valueAsNumber: value === '' ? NaN : Number(value), reportValidity: () => true,
+  }), field.key)
+  assert.equal(bias.placeholder, 'Default (off)')
+  assert.match(bias.description, /-0\.5 to -1\.0.*shimmer/)
+  assert.match(stream.description, /streaming memory in MB.*Leave blank/)
+  assert.deepEqual(Object.values(decorationResolution.choices), [
+    '0 (Full resolution)', '1 (Half)', '2 (Quarter)', '3 (One eighth)',
+  ])
+  assert.match(friendlyDescriptions[def.key], /3 = 1\/8.*Restart/)
+  for (const code of ['en', ...languages]) {
+    await setLanguage(code, null)
+    const keys = [bias.placeholder, bias.description, stream.description, decorationResolution.label,
+      friendlyDescriptions[def.key], ...Object.values(decorationResolution.choices)]
+    if (code !== 'en') for (const key of keys) assert.notEqual(t(key), key, code + ' ' + key)
+    const empty = state.renderLaunchFieldRow(bias)
+    assert.ok(empty.includes(`placeholder="${esc(t(bias.placeholder))}"`) && empty.includes(esc(t(bias.description))), code)
+    assert.match(empty, /value=""\s+step="any"/)
+    assert.ok(state.renderLaunchFieldRow(stream).includes(esc(t(stream.description))), code)
+    for (const [field, value] of [[bias, -0.5], [bias, -1], [bias, 0], [stream, 6000]]) {
+      enter(field, String(value))
+      assert.equal(launch[field.key], value)
+      assert.ok(state.renderLaunchFieldRow(field).includes(`value="${value}"`))
+      enter(field, '')
+      assert.equal(launch[field.key], null)
+    }
+    for (const choice of ['default', ...def.choices]) {
+      state.displayChoice = () => choice
+      const row = state.renderTitleSettingRow(def)
+      assert.ok(row.includes(esc(t(decorationResolution.label))), code)
+      assert.ok(row.includes(esc(t(friendlyDescriptions[def.key]))), code)
+      const label = t(decorationResolution.choices[choice] ?? 'Auto')
+      assert.ok(row.includes(`<option value="${choice}" selected>${esc(label)}</option>`), code)
+    }
+  }
+  await setLanguage('en', null)
+})
+
+test('rendering thread choices save numeric overrides and return to Auto', async () => {
+  const key = 'subrenderWorkers'
+  const field = launchFields.find(f => f.key === key)
+  assert.deepEqual(field.choices.map(([id]) => id), ['0', '5', '6', '7', '8'])
+  const names = ['renderLaunchFieldRow', 'getFieldDimState', 'launchChoiceLabel', 'isLaunchModified',
+    'handleLaunchInput', 'setLaunchOptionValue']
+  const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  const config = { launch: { [key]: 0 } }
+  const state = {
+    config, boot: { defaultLaunch: { ...config.launch } }, launchFields, dualsenseFields, hdrSliderFields,
+    getLanguage, t, esc, tx: (...args) => esc(t(...args)), icons: {}, HTMLInputElement: class {},
+    isNvidiaGpu: () => false, settingValue: () => 'default', refreshSettingsViewPreservingFocus() {},
+    saveConfig: async () => {},
+  }
+  runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
+  for (const code of ['en', ...languages]) {
+    await setLanguage(code, null)
+    for (const value of ['5', '6', '7', '8', '0']) {
+      state.handleLaunchInput({ value, reportValidity: () => true }, key)
+      assert.equal(config.launch[key], Number(value))
+      assert.equal(state.isLaunchModified(key), value !== '0')
+      const label = t(value === '0' ? 'Auto' : value)
+      assert.ok(state.renderLaunchFieldRow(field).includes(`<option value="${value}" selected>${esc(label)}</option>`), code)
+    }
+  }
 })
 
 test('PlayStation input uses one localized select and preserves effects while SDL is selected', async () => {
@@ -99,7 +320,7 @@ test('PlayStation input uses one localized select and preserves effects while SD
   const sdl = { id: 'sdl', missing: [], mismatched: [] }
   let notice
   const state = {
-    config, boot: { defaultLaunch: { ...config.launch } }, launchFields, dualsenseFields,
+    config, boot: { defaultLaunch: { ...config.launch } }, launchFields, dualsenseFields, hdrSliderFields,
     getLanguage, t, esc, tx: (...args) => esc(t(...args)), icons: {}, renderSwitch,
     HTMLInputElement: class {}, isNvidiaGpu: () => false, settingValue: () => 'default',
     packages: [sdl], runtimesChecked: true, refreshSettingsViewPreservingFocus() {},
@@ -124,7 +345,7 @@ test('PlayStation input uses one localized select and preserves effects while SD
         assert.equal(/<button\b[^>]* disabled>/.test(row), value === 'sdl' && key !== 'dsHaptics', code + ' ' + key)
       }
       if (value !== 'sdl') continue
-      assert.ok(html.includes('SDL3.dll') && html.includes('USB'), code)
+      assert.ok(html.includes('SDL') && html.includes('USB'), code)
       for (const checked of [true, false]) {
         const target = Object.assign(new state.HTMLInputElement(), { type: 'checkbox', checked, reportValidity: () => true })
         state.handleLaunchInput(target, 'dsHaptics')
@@ -143,33 +364,93 @@ test('PlayStation input uses one localized select and preserves effects while SD
   }
 })
 
-test('Graphics groups the F9 size with its switch and translates both the label and hint', async () => {
-  assert.equal(graphicsTabFields.filter(key => key === 'panel_scale').length, 1)
-  assert.equal(graphicsTabFields[graphicsTabFields.indexOf('perfOverlay') + 1], 'panel_scale')
+test('Display groups the F9 size with its switch and translates both the label and hint', async () => {
+  const overlay = groups.display.find(([, keys]) => keys.includes('perfOverlay'))[1]
+  assert.deepEqual(overlay.slice(0, 3), ['perfOverlay', 'panel_scale', 'perf_alerts'])
   for (const code of languages) {
     const catalog = (await import('../src/locales/' + code + '.ts')).default
-    assert.ok(catalog['Performance overlay size'], code)
+    assert.ok(catalog[settingCopy.panel_scale.label], code)
+    assert.ok(catalog[launchFields.find(field => field.key === 'perfOverlay').description]?.includes('F9'), code)
     assert.ok(catalog[friendlyDescriptions.panel_scale]?.includes('F9'), code)
   }
 })
 
-test('the Play page keeps preparation results and cancellation available while the data folder needs setup', () => {
-  const render = statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'renderPlay')
-  const state = {
-    tx: esc, icons: {}, renderFactsBarInner: () => '', renderFirstRunSetup: () => 'SETUP',
-    showFirstRun: () => !state.ready || state.firstRunPending,
-    renderQuickGraphicsInner: () => 'QUICK',
+test('All three performance alert modes and the F11 hint are localized', async () => {
+  const key = 'perf_alerts'
+  const about = friendlyDescriptions[key]
+  const label = settingCopy[key].label
+  const options = segmentedTitleControls[key]
+  assert.deepEqual(options.map(o => o.value), ['auto', 'always', 'off'])
+  for (const code of languages) {
+    await setLanguage(code, null)
+    assert.notEqual(t(label), label, code)
+    assert.notEqual(t(about), about, code)
+    assert.ok(t(about).includes('F11'), code)
+    for (const current of ['default', 'auto', 'always', 'off']) {
+      const html = renderChoices('setting', key, label, current, options)
+      const checked = [...html.matchAll(/data-seg-value="([^"]+)"\s+aria-checked="true"/g)]
+      assert.deepEqual(checked.map(m => m[1]), [current === 'default' ? 'auto' : current], code)
+    }
   }
+})
+
+test('Frame Warp and reach show localized requirements and preserve degree choices', async () => {
+  const warp = { key: 'frame_warp', label: 'Reflex 2 Frame Warp' }
+  const reach = { key: 'frame_warp_reach', label: 'Frame Warp reach', defaultDetail: '1.9', choices: ['1.0', '1.5', '1.9', '2.5', '3.0', '4.0'] }
+  assert.equal(upscalingTabFields[upscalingTabFields.indexOf(warp.key) + 1], reach.key)
+  const names = ['renderTitleSettingRow', 'getFieldDimState', 'formatChoiceLabel']
+  const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  const values = { upscaler: 'fsr', frame_generation: '2x' }
+  const value = key => values[key] ?? 'default'
+  const state = {
+    config: { launch: {} }, isNvidiaGpu: () => true, settingValue: value, displayChoice: value,
+    isTitleModified: () => false, isBinarySwitchDef: () => false, percentageKeys: new Set(),
+    titleSwitchOff, segmentedTitleControls, friendlyDescriptions, hdrSliderFields, TITLE_CASE: {}, icons: {},
+    t, esc, tx: (...args) => esc(t(...args)), renderSwitch,
+  }
+  runInNewContext(launcherScript(functions.map(node => node.getText()).join('\n')), state)
+  const hint = 'Frame Warp with Frame Generation requires DLSS Frame Generation.'
+  for (const code of languages) {
+    await setLanguage(code, null)
+    values.frame_generator = 'xess'
+    const blocked = state.renderTitleSettingRow(warp)
+    assert.match(blocked, /data-title-switch="frame_warp"[^>]* disabled>/, code)
+    assert.notEqual(t(hint), hint, code)
+    assert.ok(blocked.includes(esc(t(hint))) && t(hint).includes('DLSS'), code)
+
+    values.frame_generator = 'dlss'
+    const enabled = state.renderTitleSettingRow(warp)
+    assert.doesNotMatch(enabled, /data-title-switch="frame_warp"[^>]* disabled>/, code)
+    const description = t(friendlyDescriptions.frame_warp)
+    assert.notEqual(description, friendlyDescriptions.frame_warp, code)
+    assert.ok(enabled.includes(esc(description)), code)
+    assert.ok(description.includes('RTX') && !description.includes('.dll'), code)
+
+    values.frame_warp = 'on'
+    const row = state.renderTitleSettingRow(reach)
+    assert.ok(row.includes(esc(t(reach.label))), code)
+    const help = t(friendlyDescriptions.frame_warp_reach)
+    assert.notEqual(help, friendlyDescriptions.frame_warp_reach, code)
+    assert.ok(row.includes(esc(help)) && /1[.,]9/.test(help), code)
+    assert.ok(row.includes(esc(t('Auto ({0})', '1.9'))), code)
+    for (const choice of reach.choices) assert.ok(row.includes('<option value="' + choice + '">'), code)
+    delete values.frame_warp
+  }
+})
+
+test('the shared shell keeps preparation results and cancellation available during setup', () => {
+  const render = statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'launchNotices')
+  const state = { tx: esc, icons: {}, updateMenu: () => '' }
   const bar = statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'actionbar')
-  runInNewContext(launcherScript(render.getText() + '\n' + bar.getText()), state)
+  runInNewContext(launcherScript(render.getText().replace(/^export /, '') + '\n' + bar.getText()), state)
   const ok = { state: 'ok' }
   for (const dataDir of [{ state: 'missing' }, ok]) {
     const paths = { gameDir: ok, vicecryExe: ok, cacheDir: ok, dataDir }
     assert.equal(pathsReady('shaders', paths), true)
     state.ready = pathsReady('play', paths)
-    const html = state.renderPlay()
-    assert.equal(html.includes('SETUP'), !state.ready)
-    assert.equal(html.includes('QUICK'), state.ready)
+    const html = state.launchNotices()
+    assert.match(html, /id="crash-card"/)
+    assert.doesNotMatch(html, /quick-graphics|play-profile/)
     const footer = state.actionbar()
     assert.equal(footer.split('data-action="topbar-launch"').length, 2)
     for (const id of ['shader-progress', 'shader-pct', 'shader-track', 'shader-eta', 'play-after']) {
@@ -179,9 +460,27 @@ test('the Play page keeps preparation results and cancellation available while t
       assert.equal(html.split(`id="${id}"`).length, 2, id)
     }
   }
-  state.firstRunPending = true
-  assert.match(state.renderPlay(), /SETUP/)
-  assert.doesNotMatch(state.renderPlay(), /QUICK|play-facts/)
+  assert.match(read('../src/shell.ts'), /launchNotices\(\)/)
+  assert.match(read('../src/pages/settings.ts'), /renderProfileControls\(\)/)
+})
+
+test('shader progress toggle and drawer messages are translated in all 13 locales', async () => {
+  const field = launchFields.find(field => field.key === 'hidePipelineBanner')
+  assert.equal(field.control, 'toggle')
+  assert.equal(field.label, 'Hide shader progress')
+  assert.equal(field.description, 'Hides the on-screen shader loading bar.')
+  assert.deepEqual([...languages].sort(), ['ar', 'de', 'es', 'fr', 'it', 'ja', 'ko', 'pl', 'pt-BR', 'ru', 'tr', 'zh-CN', 'zh-TW'])
+  const keys = [field.label, field.description, 'Preparing shaders', 'Translating shaders in compatibility mode', 'Finishing…']
+  for (const code of languages) {
+    const catalog = (await import('../src/locales/' + code + '.ts')).default
+    await setLanguage(code, null)
+    for (const key of keys) {
+      assert.ok(catalog[key]?.trim(), code + ' missing ' + key)
+      assert.notEqual(catalog[key], key, code + ' untranslated ' + key)
+      assert.equal(t(key), catalog[key], code + ' ' + key)
+    }
+  }
+  await setLanguage('en', null)
 })
 
 test('the Prepare drawer localizes memory limits separately from progress and clears them between runs', async () => {
@@ -201,7 +500,7 @@ test('the Prepare drawer localizes memory limits separately from progress and cl
     assert.equal(notice.textContent, t('Windows is near its commit limit. Worker limit reduced to {0}.', 2), code)
     log('COMPILE_LIMIT ram 1')
     assert.equal(notice.textContent, t('Available RAM is low. Worker limit reduced to {0}.', 1), code)
-    assert.equal(progress.textContent, t('Translating shaders'), code)
+    assert.equal(progress.textContent, t('Preparing shaders'), code)
     assert.equal(elements['shader-c-translated'].textContent, t('{0} / {1}', (2).toLocaleString(code), (5).toLocaleString(code)), code)
     assert.equal(percent.textContent, '40%')
     log('COMPILE_LIMIT none 0')
@@ -229,7 +528,7 @@ test('shader preparation modes are available in Advanced and use translated labe
     const labels = field.choices.map(([, label]) => catalog[label])
     assert.ok(labels.every(label => label?.trim()), code)
     assert.equal(new Set(labels).size, 3, code)
-    assert.ok(catalog['Balanced requires a newer VICECRY core. Update or choose Fast or Full.']?.includes('VICECRY'), code)
+    assert.ok(catalog['Balanced requires a newer ViceCry core. Update or choose Fast or Full.']?.includes('ViceCry'), code)
   }
 })
 
@@ -281,12 +580,16 @@ function titleChoiceLabels(settings) {
 
 function requiredMessages() {
   const required = new Set([...advancedGroups, ...Object.values(runtimeHighlights)])
+  for (const section of Object.values(groups)) for (const [label] of section) required.add(label)
   const stats = new ShaderStats()
   required.add(stats.label)
   stats.compatibility = true
   required.add(stats.label)
   for (const { actions } of keybindGroups) for (const { pad } of actions) required.add(pad)
-  for (const { name } of PALETTE_PRESETS) required.add(name)
+  for (const { name, tagline } of PALETTE_PRESETS) {
+    required.add(name)
+    required.add(tagline)
+  }
   for (const { key, choices } of launchFields) {
     for (const [value, label] of choices ?? []) {
       // Language names are autonyms. Only the system default is localized.
@@ -308,7 +611,7 @@ function requiredMessages() {
         const expr = ts.isConditionalExpression(p) && p.condition !== node ? p : node
         const prop = expr.parent
         const field = ts.isPropertyAssignment(prop) && prop.initializer === expr &&
-          (/^(label|shortLabel|help|description|placeholder|title|offHint|tagline|message|detail)$/.test(prop.name.getText()) ||
+          (/^(label|shortLabel|help|hint|description|placeholder|title|offHint|tagline|message|detail)$/.test(prop.name.getText()) ||
             ['TITLE_CASE', 'friendlyDescriptions'].includes(prop.parent.parent.name?.getText()))
         const pathError = ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
           p.right === node && ts.isPropertyAccessExpression(p.left) && p.left.name.text === 'reason'
@@ -327,6 +630,11 @@ function requiredMessages() {
     'platform/windows/checks', 'save_import']
     .map(name => read('../src-tauri/src/' + name + '.rs')).join('\n')
   for (const message of [
+    "The graphics card shown here does not support hardware scheduling.",
+    "Enabled in Windows settings but still inactive on this card. You may need to restart Windows.",
+    "Enabled in Windows settings. The current state could not be checked.",
+    "Disabled in Windows settings. The current state could not be checked.",
+    "Check pending. Recheck when the installation is no longer in use.",
     "The driver's shader heap is raised for vicecry.exe (fewer 0x887A0005 device resets).",
     "Missing shader-replace folder next to vicecry.exe. Extract the full vicecry-win64.zip archive (including shader-replace) into one folder.",
     "Downloading official archive",
@@ -334,7 +642,7 @@ function requiredMessages() {
     "Installing verified files",
     "Another launcher operation is in progress",
     "Stop the current operation before importing saves.",
-    "Choose a save folder separate from the current VICECRY saves.",
+    "Choose a save folder separate from the current ViceCry saves.",
     "Backup already exists. Please retry the import.",
     "AMD shader compiler crashed (0xC0000005). Update your Radeon driver. If it happens again, share launcher.log.",
     "Crash (0xC0000005 in AMD shader compiler): Update your AMD Radeon driver, try Series S, and share launcher.log if the crash repeats.",
@@ -350,7 +658,7 @@ function requiredMessages() {
   const finished = completion.match(/format!\("([^"]+)", kind\.label\(\)\)/)[1]
   const kindLabels = processSource.match(/fn label\(self\).*?match self \{([^}]+)}/s)[1]
   for (const [, label] of kindLabels.matchAll(/Self::\w+ => "([^"]+)"/g)) required.add(finished.replace('{}', label))
-  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NVIDIA Reflex|VICECRY|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|vicecry\.exe)$/
+  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NIS|NVIDIA Reflex|ViceCry|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|vicecry\.exe)$/
   return [...required].filter(key => /[a-z]/i.test(key) && !brands.test(key))
 }
 
@@ -375,10 +683,11 @@ test('startup recovery renders localized notices and opens only the relevant des
     }
   }
   const state = {
-    Element, capturedButton: null, drawSettingsTabContent() {}, settingsTab: "keybinds", async refreshPcChecks() {}, resetTuningFetch() {}, updateSystemBadge() {},
+    primaryTab: () => state.tab, subTabs: {}, navigate: () => false,
+    Element, capturedButton: null, drawSettingsTabContent() {}, settingsTab: "keybinds", async refreshPcChecks() {}, updateSystemBadge() {},
     app: { addEventListener(type, handler) { handlers[type] = handler } },
     document: {
-      addEventListener(type, handler) { capture[type] = handler },
+      querySelector() {}, addEventListener(type, handler) { capture[type] = handler },
       createElement() { return { dataset: {}, append(...children) { this.children = children } } },
     },
     window: { addEventListener() {}, setInterval() {} },
@@ -395,7 +704,7 @@ test('startup recovery renders localized notices and opens only the relevant des
       if (id === 'package-agility') return { scrollIntoView: () => calls.push(id) }
       if (id.startsWith('tab-')) return { focus: () => calls.push(id) }
     },
-    async invoke(command) { calls.push(command); return [] },
+    async invoke(command) { calls.push(command); return { packages: [], mismatch: null } },
     async open(options) {
       assert.equal(options.directory, true)
       assert.equal(options.defaultPath, 'F:/old')
@@ -434,13 +743,13 @@ test('startup recovery renders localized notices and opens only the relevant des
     assert.equal(skipped.actions[0].action, 'open-logs')
   }
   assert.deepEqual(calls, [])
-  const init = 'VICECRY could not initialize Direct3D 12 ({0}). See launcher.log for details.'
+  const init = 'ViceCry could not initialize Direct3D 12 ({0}). See launcher.log for details.'
   for (const code of ['en', ...languages]) {
     await setLanguage(code, null)
     for (const [startupError, expected, hex] of [
       [{ d3d12: 0x8007000E }, init, '0x8007000E'],
       [{ d3d12: 0x887A0004 }, init, '0x887A0004'],
-      ['enhancedBarriers', 'VICECRY requires Direct3D 12 enhanced barriers, which are unavailable on the selected GPU (0x887A0004).', '0x887A0004'],
+      ['enhancedBarriers', 'ViceCry requires Direct3D 12 enhanced barriers, which are unavailable on the selected GPU (0x887A0004).', '0x887A0004'],
     ]) {
       const { text, actions } = state.refineFailureNotice({ kind: 'play', startupError, message: 'Play ended with exit code 1' })
       const localized = t(expected, hex)
@@ -458,7 +767,7 @@ test('startup recovery renders localized notices and opens only the relevant des
       assert.deepEqual(calls.splice(0), ['open_logs'])
     }
   }
-  const line = { source: 'stderr', timestamp: '12:00', text: 'Error: VICECRY could not initialize Direct3D 12 (0x8007000E).' }
+  const line = { source: 'stderr', timestamp: '12:00', text: 'Error: ViceCry could not initialize Direct3D 12 (0x8007000E).' }
   assert.equal(state.createLogRowElement(line).children[2].textContent, line.text)
   assert.equal(state.formatPlainLog(line), '[12:00] [stderr] ' + line.text + '\n')
   state.wireEvents()
@@ -517,8 +826,8 @@ test('startup recovery renders localized notices and opens only the relevant des
   await state.runAction(state.notice.actions[1].action)
   assert.deepEqual(calls, ['picker', ['gameDir', 'F:/supported'], 'open_logs'])
   for (const message of [
-    'Play ended with exit code 1', 'internal VICECRY error: 0x887E0003', 'D3D12 XDXR Error:',
-    'title said: ' + line.text, 'Error: VICECRY requires Direct3D 12 enhanced barriers (0x887A0004).',
+    'Play ended with exit code 1', 'internal ViceCry error: 0x887E0003', 'D3D12 XDXR Error:',
+    'title said: ' + line.text, 'Error: ViceCry requires Direct3D 12 enhanced barriers (0x887A0004).',
   ]) {
     const result = state.refineFailureNotice({ message, startupError: null })
     assert.equal(result.text, message)
@@ -529,7 +838,7 @@ test('startup recovery renders localized notices and opens only the relevant des
 test('GPU removal preserves the verified reason and reserves memory advice for VRAM', async () => {
   const refine = statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'refineFailureNotice')
   const state = {
-    t, launchFields, config: { launch: { gpuCrashDiagnostics: false, console: 'series-x' } },
+    t, launchFields, defaultUpscalerMode, config: { launch: { gpuCrashDiagnostics: false, console: 'series-x' } },
     setupChecks: [{ title: 'Pagefile', fix: true }], isBulkSetupFix: () => true, settingValue: () => 'default',
   }
   runInNewContext(launcherScript(refine.getText()), state)
@@ -564,6 +873,11 @@ test('GPU removal preserves the verified reason and reserves memory advice for V
   assert.equal(notice(prefix + hung + '.').text, 'GPU failure (0x887A0005) · ' + hung)
   assert.match(notice('Out of VRAM').text, /To reduce GPU memory pressure: .*Texture Detail/)
   assert.equal(notice('Out of VRAM').actions[0].action, 'notice-open-graphics')
+  assert.doesNotMatch(notice('Out of VRAM').text, /lower Upscaler Mode/)
+  state.config.launch.console = 'series-s'
+  assert.match(notice('Out of VRAM').text, /lower Upscaler Mode/)
+  state.settingValue = key => key === 'upscaler' ? 'off' : 'quality'
+  assert.doesNotMatch(notice('Out of VRAM').text, /lower Upscaler Mode/)
 })
 
 test('save import results and option changes render localized, escaped labels', async () => {
@@ -575,7 +889,7 @@ test('save import results and option changes render localized, escaped labels', 
   const config = { paths: { dataDir: 'F:/Current' }, launch: {} }
   let notice
   const { renderSaves, setLaunchOptionValue } = runInNewContext(launcherScript(source), {
-    config, launchFields, getLanguage, t, esc, backendText, tx: (...args) => esc(t(...args)),
+    config, launchFields, getLanguage, t, esc, backendText, selectedFrameGenProvider: () => 'none', tx: (...args) => esc(t(...args)),
     icons: {}, saveSources: [{ label: 'Backup', dataDir: path, slots: 1 }], setupResults, setupBusy: false,
     saveConfig: async text => { notice = text }, refreshSettingsViewPreservingFocus() {},
   })
@@ -589,8 +903,8 @@ test('save import results and option changes render localized, escaped labels', 
     const imported = t('Imported {0} save files.', '3')
     for (const [raw, expected] of [
       ['Imported 3 save files.', imported],
-      ['Imported 3 save files. Your previous VICECRY saves were kept in ' + path + '.',
-        imported + t(' Your previous VICECRY saves were kept in {0}.', path)],
+      ['Imported 3 save files. Your previous ViceCry saves were kept in ' + path + '.',
+        imported + t(' Your previous ViceCry saves were kept in {0}.', path)],
       ['No story saves in ' + path, t('No story saves in {0}', path)],
       ['Unusable save containers: Player, SARC0000. Choose another backup.',
         t('Unusable save containers: {0}. Choose another backup.', 'Player, SARC0000')],
@@ -609,9 +923,8 @@ test('trigger hints keep the correct pressure shortcuts in every language', asyn
       const { description } = actions.find(action => action.key === key)
       const hint = t(description)
       if (code !== 'en') assert.notEqual(hint, description, code + ' ' + key)
-      assert.match(hint, /50\s*%|%50/, code + ' ' + key)
-      const shortcuts = hint.match(/\b[UO]\b|\d\/\d|RightStickMouse|Alt/g)
-      assert.deepEqual(new Set(shortcuts), new Set([hold, digits, 'RightStickMouse', 'Alt']), code + ' ' + key)
+      const shortcuts = hint.match(/\b[UO]\b|\d\/\d/g)
+      assert.deepEqual(new Set(shortcuts), new Set([hold, digits]), code + ' ' + key)
     }
   }
 })
@@ -629,13 +942,43 @@ function keyboardFixture() {
   return state
 }
 
+test('Map / View stays rebindable and explains the camera shortcuts in every language', async () => {
+  const actions = keybindGroups.flatMap(group => group.actions)
+  const view = actions.find(action => action.key === 'View')
+  const down = actions.find(action => action.key === 'DpadDown')
+  assert.equal(view.label, 'Map / View')
+  assert.equal(view.pad, 'View')
+  assert.match(view.description, /Opens the map.*D-Pad Down.*Space.*cycle cameras/)
+  const runtime = read('../../crates/vicecry-hle/src/modules/gameinput/mnk.rs').replaceAll('\r\n', '\n')
+  for (const [row, binding] of [[view, 'V'], [down, 'Down']]) {
+    const meta = runtime.split('\n').find(line => line.includes('ControlMeta { key: "' + row.key + '"'))
+    assert.ok(meta.includes(row.label) && meta.includes('default_text: "' + binding + '"'))
+    assert.ok(runtime.includes('\n' + row.key + ' = ' + binding + '\n'))
+  }
+  const state = keyboardFixture()
+  state.formatKeyLabel = String
+  state.bindingsState.keys = { View: ['V'] }
+  for (const code of ['en', ...languages]) {
+    await setLanguage(code, null)
+    const html = state.renderKeybindsTab()
+    assert.match(html, /data-kb-capture="View"[^>]*>V<\/button>/, code)
+    for (const text of [view.label, view.description, down.description]) {
+      if (code !== 'en') assert.notEqual(t(text), text, code)
+      assert.ok(html.includes(esc(t(text))), code)
+    }
+    assert.match(t(view.description), /Space/, code)
+    assert.match(t(down.description), /Space/, code)
+  }
+})
+
 test('on-foot layout is a single localized switch reflecting the saved preference', async () => {
   const state = keyboardFixture()
   for (const code of ['en', ...languages]) {
     await setLanguage(code, null)
     for (const enabled of [false, true]) {
       state.bindingsState.autoPadLayout = enabled
-      const html = state.renderKeybindsTab()
+      state.renderSubviewLink = () => ''
+      const html = state.renderKeybindsTab(false)
       const controls = html.match(/<input [^>]*data-kb-bool="autoPadLayout"[^>]*>/g)
       assert.equal(controls?.length, 1, code)
       assert.equal(controls[0].includes(' checked'), enabled, code)
@@ -659,7 +1002,7 @@ test('conflict buttons name the binding they remove and distinguish multiple key
 
 test('aircraft bindings match F10 defaults and have translated controls', async () => {
   const runtime = read('../../crates/vicecry-hle/src/modules/gameinput/mnk.rs').replaceAll('\r\n', '\n')
-  const aircraft = keybindGroups.find(group => group.title === 'Vehicles & Aircraft').actions
+  const aircraft = keybindGroups.find(group => group.title === 'Vehicles and aircraft').actions
   for (const [key, pad, binding] of [
     ['AircraftPitchForward', 'LS Up', 'Shift'],
     ['AircraftPitchBack', 'LS Down', 'Ctrl'],
@@ -682,17 +1025,52 @@ test('aircraft bindings match F10 defaults and have translated controls', async 
   }
 })
 
+test('all 13 catalogs and English fallback cover the stick messages', async () => {
+  globalThis.document = { documentElement: {} }
+  const stickKeys = ['left_stick_sensitivity', 'right_stick_sensitivity', 'left_stick_curve', 'right_stick_curve']
+  const title = read('../../crates/vicecry-game/src/settings.rs')
+  const messages = new Set(stickKeys.flatMap(key => [
+    title.split('key: "' + key + '"')[1].match(/label: "([^"]+)"/)[1],
+    friendlyDescriptions[key],
+    ...(segmentedTitleControls[key] ?? []).map(o => o.label),
+  ]))
+  assert.equal(messages.size, 9)
+  assert.match(friendlyDescriptions.first_person, /F7/)
+  const locales = LAUNCHER_LANGUAGES.map(([code]) => code).filter(code => code !== 'auto' && code !== 'en')
+  assert.equal(new Set(locales).size, 13)
+  try {
+    for (const code of locales) {
+      const catalog = (await import('../src/locales/' + code + '.ts')).default
+      await setLanguage(code, null)
+      for (const message of messages) {
+        assert.ok(catalog[message]?.trim(), code + ' missing ' + message)
+        assert.equal(t(message), catalog[message], code + ' ' + message)
+      }
+    }
+  } finally {
+    await setLanguage('en', null)
+  }
+  for (const message of messages) assert.equal(t(message), message)
+})
+
 test('catalogs cover launcher controls, messages and runtime descriptions', async () => {
   const required = requiredMessages()
   const tokens = text => (text.match(/\{\d+\}|<\/?[a-z]+>/gi) ?? []).sort()
   for (const code of languages) {
     const catalog = (await import('../src/locales/' + code + '.ts')).default
     assert.deepEqual(required.filter(key => !Object.hasOwn(catalog, key) || !catalog[key].trim()), [], code)
+    assert.equal(catalog.ViceCry, 'ViceCry', code)
+    for (const { tagline } of PALETTE_PRESETS) {
+      assert.notEqual(catalog[tagline], tagline, code + ' untranslated ' + tagline)
+    }
     for (const [source, text] of Object.entries(catalog)) {
       assert.deepEqual(tokens(text), tokens(source), code + ' ' + source)
     }
     await setLanguage(code, null)
     assert.equal(t('Play'), catalog.Play)
+    for (const key of ['Dynamic weather fix', 'Rain fix', 'Neural Rendering']) {
+      assert.doesNotMatch(catalog[key], /[(（]/, code + ' duplicates a row tag for ' + key)
+    }
     assert.equal(backendText('containers   scanning for shaders (files scanned: 9, unique shaders: 7, processed: 4)'),
       t('{0} files scanned · {1} shaders found · {2} processed', '9', '7', '4'))
     assert.equal(backendText('Headlights accepts only one key. Remove extra bindings before saving.'),
@@ -702,7 +1080,7 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     assert.notEqual(backendText('The cache folder does not exist yet. Prepare shaders first.'), 'The cache folder does not exist yet. Prepare shaders first.')
     assert.notEqual(backendText('The game could not read packs.rpf. Verify your game files and try again.'), 'The game could not read packs.rpf. Verify your game files and try again.')
     assert.equal(backendText('untouched diagnostic 0x1234'), 'untouched diagnostic 0x1234')
-    const trap = 'VICECRY could not resolve the import libHttpClient.GDK.dll!HCInitialize (0xC0000409). See launcher.log for details.'
+    const trap = 'ViceCry could not resolve the import libHttpClient.GDK.dll!HCInitialize (0xC0000409). See launcher.log for details.'
     const translated = backendText(trap)
     assert.notEqual(translated, trap, code)
     assert.ok(translated.includes('libHttpClient.GDK.dll!HCInitialize') && translated.includes('0xC0000409'), code)
@@ -713,6 +1091,44 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
       if (reason.startsWith('HTTP')) assert.ok(message.includes('503'))
     }
   }
+})
+
+test('PC Setup guides and reviewed-change details are translated in every catalog', async () => {
+  // Guide steps reach tx() through a lookup table, so the literal scan above cannot see them.
+  const file = ts.createSourceFile('setup-review.ts', read('../src/pages/setup-review.ts'), ts.ScriptTarget.Latest, true)
+  const table = file.statements.filter(ts.isVariableStatement)
+    .flatMap(s => s.declarationList.declarations).find(d => d.name.getText() === 'guides')
+  assert.ok(table?.initializer, 'setup-review.ts guides table')
+  const strings = []
+  const visit = node => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      const parent = node.parent
+      // Skip property keys; keep intro and step text.
+      if (!(ts.isPropertyAssignment(parent) && parent.name === node)) strings.push(node.text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(table.initializer)
+  assert.ok(strings.length >= 15, 'guide text found')
+  const samples = [
+    ['System managed, but only 7 GB free on C:. Windows needs about 20 GB free to grow the pagefile, or the game can crash with os error 1455.', ['7', 'C:']],
+    ['Configured with a system-managed pagefile on D:. Restart Windows to apply it.', ['D:']],
+    ['The NVIDIA driver profile "Example Profile" turns DXR off for vicecry.exe, so the game cannot use ray tracing.', ['Example Profile', 'vicecry.exe']],
+    ['Could not be checked (feature query: 0x887A0004).', ['887A0004']],
+  ]
+  for (const code of languages) {
+    const catalog = (await import('../src/locales/' + code + '.ts')).default
+    assert.deepEqual(strings.filter(key => !Object.hasOwn(catalog, key) || !catalog[key].trim()), [], code)
+    await setLanguage(code, null)
+    for (const [message, kept] of samples) {
+      const translated = backendText(message)
+      assert.notEqual(translated, message, code + ' ' + message)
+      for (const value of kept) assert.ok(translated.includes(value), code + ' keeps ' + value)
+      assert.ok(!translated.includes('\u2014'), code + ' em dash')
+    }
+    assert.ok(backendText('Could not be checked (feature query: 0x887A0004).').includes(t('feature query')), code)
+  }
+  await setLanguage('en', null)
 })
 
 test('Play: repeated zero reads have a distinct localized archive hint', async () => {
@@ -746,7 +1162,7 @@ test('Bindings: saving a stale edit explains how to recover in each language', a
 test('Play: the missing shader-replace launch error is localized and keeps its path', async () => {
   const literal = /"(Missing 'shader-replace' folder next to vicecry\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
   assert.ok(literal, 'The launch environment no longer sends this message')
-  const path = 'F:\\Games (SSD)\\VICECRY\\shader-replace'
+  const path = 'F:\\Games (SSD)\\ViceCry\\shader-replace'
   const message = literal.replace('{}', path)
   const key = 'Missing shader-replace folder next to vicecry.exe. Extract the full vicecry-win64.zip archive (including shader-replace) into one folder.'
   await setLanguage('en', null)
@@ -770,11 +1186,8 @@ test('Play: the first shader scan line is not shown as raw tool output', async (
 
 test('Updater: a failed download is not shown as a download in progress', async () => {
   // main.rs formats the context chain as "outer: cause" in its IPC reply.
-  // The Setup installer and the portable ZIP are both release assets, so
-  // every "Downloading <asset>" context follows the same localized shape.
-  // (a `{}` placeholder means the progress line, not an error context).
-  const contexts = [...read('../src-tauri/src/updater.rs').matchAll(/"(Downloading [^"{}]+)"/g)].map(match => match[1])
-  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading vicecry-win64.zip') && contexts.includes('Downloading ViceCrySetup.exe'))
+  const contexts = [...read('../src-tauri/src/updater.rs').matchAll(/\.context\("(Downloading [^"]+)"\)/g)].map(match => match[1])
+  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading vicecry-win64.zip'))
   const cause = 'error sending request for url (https://example.invalid/file)'
   for (const code of languages) {
     await setLanguage(code, null)
@@ -818,7 +1231,7 @@ test('every updater progress line is shown in the selected language', async () =
       const sent = message.replace('{}', '0.7.1')
       assert.notEqual(backendText(sent), sent, code + ' shows the English line: ' + sent)
     }
-    assert.equal(backendText(restart), t('Updated to v{0} — restarting VICECRY…', '0.7.1'), code)
+    assert.equal(backendText(restart), t('Updated to v{0} — restarting ViceCry…', '0.7.1'), code)
   }
   await setLanguage('en', null)
 })
@@ -834,6 +1247,60 @@ test('updater lines without a version are translated whole, never as a file name
       assert.ok(catalog[message]?.trim(), code + ' has no translation for: ' + message)
       assert.equal(backendText(message), catalog[message], code)
     }
+  }
+  await setLanguage('en', null)
+})
+
+test('profile labels, dialogs and errors use all 13 catalogs and keep stable option values', async () => {
+  const names = ['renderProfileSelect', 'renderProfileControls', 'profileLabel', 'profileError']
+  const handlers = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text))
+  const state = {
+    config: { activeProfile: 'Default', profiles: { 'Profile 1': {}, 'A <B> & "C"': {} } },
+    esc, t, tx: (...args) => esc(t(...args)), icons: {},
+  }
+  runInNewContext(launcherScript(handlers.map(node => node.getText()).join('\n')), state)
+  const source = read('../src/profiles.ts')
+  const keys = [...source.matchAll(/\btx?\('([^']+)'/g)].map(match => match[1])
+  keys.push('Manage profiles', 'Choose the settings to use next time you play.')
+  assert.equal(languages.length, 13)
+  for (const code of ['en', ...languages]) {
+    await setLanguage(code, null)
+    if (code !== 'en') {
+      for (const key of keys) assert.notEqual(t(key), key, code + ' ' + key)
+    }
+    const play = state.renderProfileSelect('play-profile')
+    const settings = state.renderProfileControls()
+    for (const html of [play, settings]) {
+      assert.ok(html.includes('value="Default" selected>' + esc(t('Default')) + '</option>'))
+      assert.ok(html.includes('value="Profile 1">' + esc(t('Profile {0}', 1)) + '</option>'))
+      assert.ok(html.includes('value="">' + esc(t('New profile')) + '</option>'))
+      assert.ok(html.includes(esc('A <B> & "C"')))
+      assert.doesNotMatch(html, /<B>/)
+    }
+    for (const action of ['Import', 'Export', 'Rename', 'Delete', 'Save']) {
+      assert.ok(settings.includes('aria-label="' + esc(t(action + ' profile')) + '"'))
+    }
+    assert.match(settings, /data-action="profile-delete"[^>]* disabled>/)
+    assert.match(settings, /data-action="profile-rename"[^>]* disabled>/)
+    assert.equal(state.profileError('invalid-profile'), t('Choose a valid profile JSON file up to 256 KiB.'))
+    assert.equal(state.profileError('profile-root'), t('The profile must be a JSON object.'))
+    assert.equal(state.profileError('profile-name'), t('Use a profile name of 1 to 40 characters.'))
+    for (const message of [
+      'Choose a folder outside the ViceCry source tree',
+      'Stop the current ViceCry operation before installing runtimes',
+      'The ViceCry executable needs a parent directory',
+    ]) {
+      if (code !== 'en') assert.notEqual(t(message), message, code)
+      assert.match(t(message), /ViceCry/)
+    }
+    const error = state.profileError('profile-field:' + JSON.stringify([
+      'invalid', 'settings.crowd_density', '"55%"', '"50%", "65%"',
+    ]))
+    for (const token of ['settings.crowd_density', '"55%"', '"50%", "65%"']) {
+      assert.ok(error.includes(token), code + ' ' + error)
+    }
+    assert.doesNotMatch(error, /\{\d+\}|256 KiB/)
+    assert.equal(state.profileError('profile-field:bad'), state.profileError('invalid-profile'))
   }
   await setLanguage('en', null)
 })

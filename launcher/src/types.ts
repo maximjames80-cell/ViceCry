@@ -13,16 +13,17 @@ export type Language =
   | 'it'
   | 'pl'
   | 'tr'
+  | 'ja'
   | 'ko'
 export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
-export type SettingsTab = 'graphics' | 'upscaling' | 'quality' | 'effects' | 'keybinds' | 'controller' | 'game' | 'folders' | 'advanced' | 'experimental'
+export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'version'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
 export type LogFilter = 'all' | 'game' | 'shaders' | 'launcher' | 'problems'
-export type PresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk' | 'ink'
-export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'zinc' | 'chalk'
+export type BackendPresetId = 'ember' | 'obsidian' | 'paper' | 'vice' | 'ocean' | 'leonida' | 'zinc' | 'chalk'
+export type PresetId = BackendPresetId | 'ink'
 
 export interface Paths {
   gameDir: string
@@ -53,6 +54,7 @@ export interface LaunchOptions {
   perfOverlay: boolean
   hidePipelineBanner: boolean
   autoMinimize: boolean
+  autoRuntimes: boolean
   gameLanguage: string
   ultrawide: boolean
   disableNativeMods: boolean
@@ -60,6 +62,7 @@ export interface LaunchOptions {
   vsync: boolean
   asyncCompute: boolean
   weatherFix: boolean
+  rainFix: boolean
   gpuCrashDiagnostics: boolean
   dsInput: 'auto' | 'native' | 'sdl'
   dsTriggers: boolean
@@ -67,7 +70,6 @@ export interface LaunchOptions {
   dsLightbar: string
   dsHaptics: boolean
   dstorageCacheGb: number | null
-  frameRate: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
 }
@@ -75,26 +77,6 @@ export interface LaunchOptions {
 export interface Theme {
   preset: string
   colors: Values
-}
-
-export interface PcTuningConfig {
-  enabled: boolean
-  powerScheme: boolean
-  gameMode: boolean
-  gpuPreference: boolean
-  suspendProcesses: string[]
-}
-
-export interface TuneProcess {
-  name: string
-  pid: number
-  memoryMb: number
-}
-
-export interface TuningState {
-  applied: boolean
-  suspended: string[]
-  scheme: string | null
 }
 
 export interface LinuxOptions {
@@ -135,13 +117,12 @@ export interface PlatformFacts {
 export interface Config {
   linux?: LinuxOptions
   rememberWindowState: boolean
-  /** Launcher UI animations; user switchable, defaults to on. */
-  animations?: boolean
   paths: Paths
   launch: LaunchOptions
+  activeProfile: string
+  profiles: Record<string, { launch: LaunchOptions; settings: Values }>
   theme: Theme
   language: Language
-  pcTuning: PcTuningConfig
 }
 
 export interface Definition {
@@ -152,6 +133,18 @@ export interface Definition {
   defaultDetail: string | null
   advanced: boolean
   launchOnly: boolean
+}
+
+export interface CoreMismatch {
+  launcherBuild: string
+  selectedBuild: string
+  selected: string
+  bundled: string | null
+}
+
+export interface RuntimeStatus {
+  packages: Package[]
+  mismatch: CoreMismatch | null
 }
 
 export interface Bootstrap {
@@ -189,9 +182,14 @@ export interface UpdateProgress {
 }
 
 export interface Hardware {
+  displayWidth?: number
+  displayHeight?: number
+  arch: 'turing' | 'ampere' | 'ada' | 'blackwell' | 'rdna2' | 'rdna3' | 'rdna4' | 'arc' | 'unknown'
   gpu: string | null
   vendorId: number | null
   vramBytes: number | null
+  driverVersion?: string
+  additionalAdapters?: { gpu: string, vramBytes: number, driverVersion?: string }[]
   logicalCores: number
   os: string
 }
@@ -243,7 +241,7 @@ export interface LiveTelemetry {
 }
 
 export interface Bindings {
-  /** bindings.ini `Enabled`; false when the user turned VICECRY's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
+  /** bindings.ini `Enabled`; false when the user turned ViceCry's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
   enabled: boolean
   sensitivity: number
   nativeAim: boolean
@@ -274,6 +272,42 @@ export interface SetupCheck {
   fix?: string | null
   admin: boolean
   reboot: boolean
+  /** Label of a button that opens the exact preview of a reversible change. */
+  review?: string | null
+  /** ViceCry's earlier change is still in place and can be undone. */
+  restore?: boolean
+  /** A change waits for a restart of Windows. */
+  pendingRestart?: boolean
+  /** Key of the manual steps for this row. */
+  guide?: string | null
+}
+
+export interface PagefilePreview {
+  token: string
+  kind: 'append' | 'convert' | 'restore'
+  target: string
+  targetFreeGb: string | null
+  /** `null`: the registry value does not exist. */
+  before: string[] | null
+  after: string[] | null
+  changed: number[]
+  notes: string[]
+}
+
+export interface DxrPreview {
+  token: string
+  kind: 'apply' | 'restore'
+  app: string
+  exe: string
+  profile: string
+  prior: 'localOff' | 'inherited'
+}
+
+export type SetupPreview = PagefilePreview | DxrPreview
+
+export interface SetupOutcome {
+  outcome: string
+  code: number | null
 }
 
 export interface SaveSource {

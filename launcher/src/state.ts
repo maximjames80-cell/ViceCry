@@ -1,7 +1,6 @@
 import type { DiagnosticStatus } from './api/diagnostics'
 import type { CurrentSaves, SaveBackup } from './api/saves'
 import { type ModList } from './mods'
-import type { TuneProcess, TuningState } from './types'
 import { ShaderStats } from './shaderStats'
 import {
   type Bindings,
@@ -33,14 +32,22 @@ type NoticeAction = { label: string; action: string; primary?: boolean }
 class LauncherState {
   boot!: Bootstrap
   config!: Config
-  tab: Tab = 'Play'
+  tab: Tab = 'Settings'
+  subTab = ''
   hardware: Hardware | undefined
   hardwarePending = true
+  settingsLoaded = false
+  vramObserved?: import('./budget').VramObserved
   values: Values = {}
   definitions = new Map<string, Definition>()
   process: DiagnosticStatus | undefined
   starting = false
   stopping = false
+  editingProfile = false
+  runtimeAuto?: ReturnType<typeof import('./runtime-auto').createRuntimeAuto>
+  coreMismatch?: import('./types').CoreMismatch
+  keptCorePair = ''
+  pairingBusy = false
   runtimeBusy = false
   runtimeLoading = false
   runtimeProgress: RuntimeProgress | undefined
@@ -54,6 +61,7 @@ class LauncherState {
   runtimesChecked = false
   runtimeRequest = 0
   settingsRequest = 0
+  pendingPaths: Set<Promise<boolean>> | undefined
   cacheEdit: CacheEdit | undefined
   cacheWrite: { value: string; done: Promise<void> } | undefined
   configQueue: Promise<void> = Promise.resolve()
@@ -103,10 +111,8 @@ class LauncherState {
   modsBusy = false
   modsRequest = 0
   setupChecks: SetupCheck[] = []
+  recheckCore = false
   setupLoading = false
-  tuningState: TuningState | null = null
-  tuningProcesses: TuneProcess[] | null = null
-  tuningBusy = false
   setupRevision = 0
   passedChecksOpen = false
   setupBusy: string | null = null
@@ -124,15 +130,6 @@ class LauncherState {
   savesExtra: string | null = null
   saveSourcesRequest = 0
   saveSourcesNotice: LauncherState['notice']
-  // renderPane's redraw-loop guard (see shell.ts). Plain fields so the VM
-  // test fixtures, which extract the functions without module bindings, see
-  // exactly the same state the running launcher does.
-  paneRenderTimes: number[] = []
-  paneRenderGuardSaid = false
-  // The shell freeze watchdog: when each persistent busy flag was first seen
-  // (0: not active now), and when the updater last reported progress.
-  watchdogAnchors: Record<string, number> = {}
-  updateProgressAt = 0
 }
 
 const state = new LauncherState()

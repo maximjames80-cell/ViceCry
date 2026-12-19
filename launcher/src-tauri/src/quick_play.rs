@@ -108,6 +108,20 @@ fn preflight_error(message: String) -> Value {
     })
 }
 
+// Direct launches have no webview to ask for a different core. Keep the
+// saved selection and record the mismatch in the normal launcher log.
+pub(crate) fn pairing_warning(selected: &std::path::Path) -> Option<String> {
+    let mismatch = crate::pcsetup::core_mismatch(selected)?;
+    let action = match mismatch.bundled {
+        Some(path) => format!("Matching bundled core: {}", path.display()),
+        None => "Choose a matching core in Settings → Launcher → Folders → ViceCry core.".into(),
+    };
+    Some(format!(
+        "Core build mismatch: launcher {}, selected {} ({}). Continuing with the selected core. {action}",
+        mismatch.launcher_build, mismatch.selected_build, selected.display()
+    ))
+}
+
 fn play_saved(app: &AppHandle) -> Reply<()> {
     launch_process(
         app.clone(),
@@ -141,7 +155,7 @@ fn act(app: &AppHandle, action: Action) {
                     .keep_hidden_after_error();
                 if keep_hidden {
                     Some(format!(
-                        "VICECRY could not open the launcher window. The game is still running.\n\n{error:#}"
+                        "ViceCry could not open the launcher window. The game is still running.\n\n{error:#}"
                     ))
                 } else {
                     crate::startup_failure(app, error);
@@ -157,10 +171,10 @@ fn act(app: &AppHandle, action: Action) {
         }
         Action::Play => play_saved(app).err(),
         Action::Busy => {
-            Some("VICECRY is already running or starting. Wait for it to finish.".to_owned())
+            Some("ViceCry is already running or starting. Wait for it to finish.".to_owned())
         }
         Action::WrongInstallation => Some(
-            "Another VICECRY installation is already open. Close it before using this shortcut."
+            "Another ViceCry installation is already open. Close it before using this shortcut."
                 .into(),
         ),
         Action::None => None,

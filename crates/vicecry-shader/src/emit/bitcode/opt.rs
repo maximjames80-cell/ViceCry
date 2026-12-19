@@ -2132,7 +2132,7 @@ impl Module {
                     changed |= self.simplify_select_trees();
                     changed |= self.narrow_guarded_selects();
                     changed |= self.prune();
-                    if branches == AmdBranches::Classifier {
+                    if branches == AmdBranches::Plain {
                         changed |= self.branch_on_plain_conditions();
                     }
                     let reached = if passes & DEAD != 0 {
@@ -2287,10 +2287,8 @@ impl Module {
             }
             self.narrow_raw_loads();
         }
+        self.finish_control_flow(passes, branches);
         if passes & DEAD != 0 {
-            self.drop_dead();
-            self.dedup_barriers();
-            self.narrow_barrier_modes();
             if passes & REUSE != 0
                 && cfg.sink_remat != SinkRematMode::None
                 && !self.blocks.is_empty()
@@ -2323,6 +2321,20 @@ impl Module {
             // Folding can remove the last call to an intrinsic. Its unused
             // declaration is invalid even when instruction DCE is disabled.
             self.drop_unused_functions();
+        }
+    }
+
+    fn finish_control_flow(&mut self, passes: u32, branches: AmdBranches) {
+        // Diamond fusion and late merges can expose a fresh negation.
+        // Normalize before dead code removal so it can discard the xor.
+        if branches == AmdBranches::Plain && passes & FOLD != 0 {
+            self.branch_on_plain_conditions();
+        }
+        if passes & DEAD != 0 {
+            self.dedup_discards();
+            self.drop_dead();
+            self.dedup_barriers();
+            self.narrow_barrier_modes();
         }
     }
 
@@ -2374,6 +2386,37 @@ impl Module {
             return Some(bits as u32);
         }
         None
+    }
+
+    /// #2512: a discard is idempotent for the exact same SSA predicate
+    /// in one block. Keep its first position relative to every side effect.
+    fn dedup_discards(&mut self) {
+        if !self.pixel_stage {
+            return;
+        }
+        let Some(discard) = self.funcs.iter().position(|f| f.name == "dx.op.discard") else {
+            return;
+        };
+        let mut seen = Vec::new();
+        for b in 0..self.blocks.len() {
+            seen.clear();
+            let mut body = std::mem::take(&mut self.blocks[b].body);
+            body.retain(|&id| {
+                let Op::Call(f, args) = &self.insts[id as usize].op else { return true };
+                if *f as usize != discard || args.len() != 2 {
+                    return true;
+                }
+                let cond = args[1];
+                if self.int_k(cond) == Some((1, 0)) || seen.contains(&cond) {
+                    return false;
+                }
+                if matches!(cond, V::Inst(_)) {
+                    seen.push(cond);
+                }
+                true
+            });
+            self.blocks[b].body = body;
+        }
     }
 
     /// Drops redundant back-to-back `dx.op.barrier` calls within a block when no
@@ -6958,7 +7001,7 @@ impl Module {
     ///
     /// Keeps a `getDimensions` non-uniform handle's index separate from a uniform load handle's
     /// index in [`Self::merge`] so AMD's `amdxc64` does not crash (`+0x861b9f`, read `0x8`,
-    /// LarpCity `#1723`).
+    /// the upstream fork `#1723`).
     fn heap_index_kinds(&self) -> Vec<u8> {
         const UNIFORM_INDEX: u8 = 1;
         const NON_UNIFORM_INDEX: u8 = 2;
@@ -8092,7 +8135,7 @@ impl Module {
     /// Simplifies the CFG in place by folding identical-target conditional
     /// branches (`CondBr(_, t, t)` -> `Br(t)`), threading empty phi-free
     /// trampolines into phi-free targets, and coalescing single-predecessor
-    /// unconditional chains (`a: Br(b)` into `a`) (`larpcity/larp#3758`).
+    /// unconditional chains (`a: Br(b)` into `a`) (`upstream#3758`).
     fn simplify_cfg(&mut self, reached: Option<Vec<bool>>) -> bool {
         let n = self.blocks.len();
         if n <= 1 {
@@ -9152,7 +9195,7 @@ impl Module {
     fn local_heap_values(&mut self) {
         // Preserve AMD's uniform vs non-uniform heap index separation (same rule as `merge()`),
         // so `local_heap_values` never reunifies a uniform load clamp with a non-uniform
-        // `getDimensions` index (`amdxc64` crash, LarpCity #1723).
+        // `getDimensions` index (`amdxc64` crash, the upstream fork #1723).
         let mut index_kinds = self.heap_index_kinds();
         let kinds_apart = |kinds: &[u8], i: u32, cand: V| {
             let V::Inst(f) = cand else { return false };
@@ -15307,6 +15350,61 @@ mod tests {
     }
 
     #[test]
+    fn discard_cleanup_does_not_change_a_clean_pixel_shader() {
+        let mut s = Shader::new(true);
+        let b = s.entry;
+        let zero = s.m.i32(0);
+        let col = s.m.i8(0);
+        s.op(b, "storeOutput.i32", Attr::NoUnwind, s.t.void, 5, &[zero, zero, col, zero]);
+        s.m.terminate(b, Term::Ret);
+        let before = s.m.write();
+        s.m.dedup_discards();
+        assert_eq!(before, s.m.write());
+    }
+
+    #[test]
+    fn late_discards_are_exact_local_and_pixel_only() {
+        for pixel in [true, false] {
+            let mut s = Shader::new(pixel);
+            let b = s.entry;
+            let end = s.m.new_block();
+            let p = s.m.global("input", s.t.i32, 3);
+            let x = s.m.load(b, p);
+            let zero = s.m.i32(0);
+            let one = s.m.i32(1);
+            let no = s.m.bool(false);
+            let a = s.m.cmp(b, pred::NE, x, zero);
+            let other = s.m.cmp(b, pred::NE, x, one);
+            let value = s.m.select(b, a, x, one);
+            let col = s.m.int(8);
+            let col = s.m.int_const(col, 0);
+            let void = s.t.void;
+            let first = s.op(b, "discard", Attr::NoUnwind, void, 82, &[a]);
+            let store = s.op(b, "storeOutput.i32", Attr::NoUnwind, void, 5, &[zero, zero, col, value]);
+            let duplicate = s.op(b, "discard", Attr::NoUnwind, void, 82, &[a]);
+            let different = s.op(b, "discard", Attr::NoUnwind, void, 82, &[other]);
+            let never = s.op(b, "discard", Attr::NoUnwind, void, 82, &[no]);
+            let store2 = s.op(b, "storeOutput.i32", Attr::NoUnwind, void, 5, &[one, zero, col, value]);
+            s.m.terminate(b, Term::Br(end));
+            let later = s.op(end, "discard", Attr::NoUnwind, void, 82, &[a]);
+            s.m.terminate(end, Term::Ret);
+            s.m.optimise(DEAD);
+            let calls = |block: usize| s.m.blocks[block].body.iter().copied()
+                .filter(|&id| matches!(s.m.insts[id as usize].op, Op::Call(..)))
+                .map(V::Inst).collect::<Vec<_>>();
+            if pixel {
+                assert_eq!(calls(b), [first, store, different, store2]);
+            } else {
+                assert_eq!(calls(b), [first, store, duplicate, different, never, store2]);
+            }
+            assert_eq!(calls(end), [later]);
+            for call in [store, store2] {
+                assert!(matches!(s.m.op_of(call), Some(Op::Call(_, args)) if args[4] == value));
+            }
+        }
+    }
+
+    #[test]
     fn scaled_integer_guard_does_not_introduce_explicit_fmad() {
         let mut s = Shader::new(false);
         let b = s.entry;
@@ -15734,9 +15832,9 @@ mod pr3145_tests {
             .collect()
     }
 
-    // Adapted from hodenbaer's ped_searches fixture in upstream change #1489
+    // Adapted from hodenbaer's ped_searches fixture in upstream#1489
     // (44b30536e3cb58bc90af7e2ae3f7816ff3a7c020). AMD skinning issue:
-    // LeagueRaINi (larp-amd#1026) and VGLALALA (vicecry#1162).
+    // LeagueRaINi (vicecry-amd#1026) and VGLALALA (vicecry#1162).
     const PED_VELOCITY: u64 = 0xdd24_ff46_af3a_e6ee;
 
     // The loop and the later write request identical non-uniform handles.

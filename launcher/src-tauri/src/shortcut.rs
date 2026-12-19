@@ -136,7 +136,7 @@ mod tests {
         let desktop = tempfile::tempdir().unwrap();
         let exe = desktop
             .path()
-            .join("Portable VICECRY 日本語")
+            .join("Portable ViceCry 日本語")
             .join("vicecry-launcher.exe");
         fs::create_dir(exe.parent().unwrap()).unwrap();
         fs::write(&exe, b"fixture").unwrap();

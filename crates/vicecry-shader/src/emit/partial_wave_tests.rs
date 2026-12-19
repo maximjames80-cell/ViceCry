@@ -1,4 +1,4 @@
-// Adapted from lanjak's LarpCity #5459 tests via lucasreis1, ViceCry-RDNA #51.
+// Adapted from lanjak's the upstream fork #5459 tests via lucasreis1, vicecry-rdna #51.
 //! Regression tests for a masked binary16 wave sum.
 
 use super::{HostShader, lower};

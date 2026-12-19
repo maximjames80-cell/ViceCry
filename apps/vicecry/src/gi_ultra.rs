@@ -1,4 +1,4 @@
-//! Ultra GI reflection ranges, adapted from aqu1nex (VICECRY #533),
+//! Ultra GI reflection ranges, adapted from aqu1nex (ViceCry #533),
 //! Nerr/vicecry-nerr f73e22b and sov87's vicecry-rt-ultra.
 //! Each frame reset computes reciprocals of the three range lengths.
 //! The unused Ultra preset ships with three zero denominators.

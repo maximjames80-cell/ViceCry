@@ -1,4 +1,4 @@
-//! Provider overlap reported by pLexiiCoGrapher in VICECRY #1391.
+//! Provider overlap reported by pLexiiCoGrapher in ViceCry #1391.
 use super::*;
 use std::ptr::null;
 use std::sync::mpsc;

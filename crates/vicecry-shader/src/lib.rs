@@ -89,6 +89,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/host.rs"),
         include_str!("emit/interphigh.rs"),
         include_str!("emit/intersect.rs"),
+        include_str!("emit/key.rs"),
         include_str!("emit/lower.rs"),
         include_str!("emit/made.rs"),
         include_str!("emit/meshcounts.rs"),
@@ -126,7 +127,7 @@ pub fn sources() -> &'static [&'static str] {
 /// `shader_cache` takes them from the settings and keys only the programs they change
 /// ([`emit::with_postfx_strips`]). Both caches include the effective
 /// [`emit::shader_opt`] mask directly, so `VICECRY_AMD_FAST_FP` changes their
-/// keys only through that mask.
+/// keys through the raw override as well as the effective mask.
 pub const SWITCHES: &[&str] = &[
     "VICECRY_ABI_WIDE_LOADS",
     "VICECRY_ADA_FEEDBACK",
@@ -149,9 +150,11 @@ pub const SWITCHES: &[&str] = &[
     "VICECRY_INPUT_CASTS",
     "VICECRY_INTERP_HIGH_HALF",
     "VICECRY_JOINED_TABLES",
+    "VICECRY_JOIN_EDGES",
     "VICECRY_LIGHTING_GATES",
     "VICECRY_LOCAL_INPUTS",
     "VICECRY_LOCAL_LANE_READS",
+    "VICECRY_LOOP_EXIT",
     "VICECRY_LOOP_LIGHTING_GATES",
     "VICECRY_LOOP_REPORT",
     "VICECRY_LOOP_SHAPE",
@@ -168,6 +171,7 @@ pub const SWITCHES: &[&str] = &[
     "VICECRY_PINGPONG_EXCHANGE",
     "VICECRY_PIXEL_WAVE_SKIP",
     "VICECRY_PLAIN_INTS",
+    "VICECRY_PROMOTED_CBV_SHIFT",
     "VICECRY_PROMOTE_BINDINGS",
     "VICECRY_PROMOTE_CBVS",
     "VICECRY_PROMOTE_SAMPLERS",
@@ -182,6 +186,7 @@ pub const SWITCHES: &[&str] = &[
     "VICECRY_SHADOW_CS_RELIEF",
     "VICECRY_STAGE_WEIGHTS",
     "VICECRY_UNIFIED_ABI_PLANNER",
+    "VICECRY_UNIFORM_FIRST_LANE",
     "VICECRY_WAVE32_INTRINSICS",
     "VICECRY_WAVE_FAST_SKIP",
     "VICECRY_WAVE_UNIFORM_OPT",

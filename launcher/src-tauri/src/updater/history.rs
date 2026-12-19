@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 // v0.4.15 introduced the shared launcher/core build stamp.
 const FIRST_PAIRED_BUILD: &str = "0.4.15";
 
-fn stable(tag: &str) -> Option<SemVer> {
+pub(super) fn stable(tag: &str) -> Option<SemVer> {
     let version = parse_semver(tag)?;
     (tag == format!("v{}.{}.{}", version.major, version.minor, version.patch)).then_some(version)
 }
@@ -15,16 +15,13 @@ fn rollback_version(tag: &str) -> Result<SemVer> {
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
             && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
-        "Choose an older VICECRY release from v{FIRST_PAIRED_BUILD} onward"
+        "Choose an older ViceCry release from v{FIRST_PAIRED_BUILD} onward"
     );
     Ok(version)
 }
 
 pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -> Result<String> {
-    ensure!(
-        allowed_update_url(response.url().as_str()),
-        "Unexpected release host"
-    );
+    ensure!(allowed_response_url(response.url()), "Unexpected release host");
     let mut text = String::new();
     response.take(limit + 1).read_to_string(&mut text)?;
     ensure!(
@@ -37,13 +34,9 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
 fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
     let mut request = client.get(format!("{}{suffix}", source.api()));
-    if source == Source::GitHub {
-        request = request
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-    } else {
-        request = request.header("Accept", "application/json");
-    }
+    request = request
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
     let name = source.name();
     let response = request
         .send()
@@ -58,23 +51,6 @@ fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
 }
 
 fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Result<UpdateInfo> {
-    info_with(source, release, requested, prefer_setup(requested))
-}
-
-// Rollbacks install the paired-build ZIP, whose launcher/core stamps the
-// updater verifies before touching any file, so only the ZIP is accepted
-// there. Fresh updates prefer the silent Setup installer and keep the
-// portable ZIP as the fallback.
-fn prefer_setup(requested: Option<&str>) -> bool {
-    requested.is_none()
-}
-
-fn info_with(
-    source: Source,
-    release: GitHubRelease,
-    requested: Option<&str>,
-    prefer_setup: bool,
-) -> Result<UpdateInfo> {
     let tag = release.tag_name.as_str();
     ensure!(
         !release.draft && !release.prerelease && stable(tag).is_some(),
@@ -90,17 +66,14 @@ fn info_with(
     let page = source.page();
     let release_url = format!("{page}/tag/{tag}");
     ensure!(release.html_url == release_url, "Unexpected release page");
-    // Ambiguity and URL-shape checks run whenever an asset is present, so a
-    // tampered asset list cannot smuggle an unexpected download URL through.
-    let asset = |name: &str| -> Result<Option<&GitHubAsset>> {
+    let asset = |name: &str| -> Result<&GitHubAsset> {
         let mut matches = release
             .assets
             .iter()
             .filter(|a| a.name.eq_ignore_ascii_case(name));
-        let file = match matches.next() {
-            Some(file) => file,
-            None => return Ok(None),
-        };
+        let file = matches
+            .next()
+            .with_context(|| format!("{tag} is missing {name}"))?;
         ensure!(
             matches.next().is_none() && file.name == name,
             "Ambiguous release asset {name}"
@@ -109,34 +82,14 @@ fn info_with(
             file.browser_download_url == format!("{page}/download/{tag}/{name}"),
             "Unexpected {name} URL for {tag}"
         );
-        Ok(Some(file))
+        Ok(file)
     };
-    let setup = asset(SETUP_NAME)?;
     let zip = asset(ASSET_NAME)?;
-    let chosen = if prefer_setup {
-        setup.or(zip)
-    } else if zip.is_none() {
-        bail!("{tag} is missing {ASSET_NAME}");
-    } else {
-        zip
-    };
-    let chosen_asset = chosen.with_context(|| {
-        format!("{tag} has neither {SETUP_NAME} nor {ASSET_NAME}")
-    })?;
+    let sums = asset(CHECKSUMS_NAME)?;
     ensure!(
-        (1..=MAX_RELEASE_ZIP).contains(&chosen_asset.size),
+        (1..=MAX_RELEASE_ZIP).contains(&zip.size) && (1..=65536).contains(&sums.size),
         "Invalid release asset size"
     );
-    // Checksums authenticate the chosen asset. A release without them can
-    // still be installed, but only after the launcher reports it is doing so
-    // unverified (the tag itself is the only integrity signal left).
-    let sums = asset(CHECKSUMS_NAME)?;
-    if let Some(file) = sums {
-        ensure!(
-            (1..=65536).contains(&file.size),
-            "Invalid release asset size"
-        );
-    }
     let latest_version = tag[1..].to_owned();
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
@@ -148,19 +101,14 @@ fn info_with(
             .unwrap_or_else(|| tag.to_owned()),
         release_url,
         notes: release.body.unwrap_or_default(),
-        asset_url: Some(chosen_asset.browser_download_url.clone()),
-        asset_size: Some(chosen_asset.size),
-        checksums_url: sums.map(|file| file.browser_download_url.clone()),
+        asset_url: Some(zip.browser_download_url.clone()),
+        asset_size: Some(zip.size),
+        checksums_url: Some(sums.browser_download_url.clone()),
         source: source.name().to_owned(),
     })
 }
 
 pub(super) fn release(source: Source, tag: Option<&str>) -> Result<UpdateInfo> {
-    release_with(source, tag, tag.is_none())
-}
-
-// The install-time mirror fallback must keep the asset the first host chose.
-pub(super) fn release_with(source: Source, tag: Option<&str>, prefer_setup: bool) -> Result<UpdateInfo> {
     let suffix = match tag {
         Some(tag) => {
             ensure!(stable(tag).is_some(), "Invalid release tag");
@@ -168,7 +116,7 @@ pub(super) fn release_with(source: Source, tag: Option<&str>, prefer_setup: bool
         }
         None => "/latest".to_owned(),
     };
-    info_with(source, fetch(source, &suffix)?, tag, prefer_setup)
+    info(source, fetch(source, &suffix)?, tag)
 }
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
@@ -194,8 +142,7 @@ fn eligible(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
 
 fn list(source: Source) -> Result<Vec<UpdateInfo>> {
     let suffix = match source {
-        Source::GitHub => "?per_page=100",
-        Source::Mirror => "?limit=100",
+        Source::GitHub | Source::Mirror => "?per_page=100",
     };
     Ok(eligible(source, fetch(source, suffix)?))
 }
@@ -211,7 +158,7 @@ pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
 // The checksum authenticates the ZIP against the release metadata. Check the
 // actual payload as well to catch mislabelled or mixed release artifacts.
 pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
-    ensure!(exe.starts_with(b"MZ"), "Not a VICECRY executable");
+    ensure!(exe.starts_with(b"MZ"), "Not a ViceCry executable");
     let mut stamp = None;
     for (offset, _) in exe.iter().enumerate().filter(|(_, b)| **b == b'V') {
         let Some(id) = exe[offset..]
@@ -227,12 +174,12 @@ pub(super) fn build_stamp(exe: &[u8]) -> Result<&[u8]> {
         {
             ensure!(
                 stamp.is_none_or(|prev| prev == id),
-                "Conflicting VICECRY build IDs"
+                "Conflicting ViceCry build IDs"
             );
             stamp = Some(id);
         }
     }
-    stamp.context("Missing VICECRY build ID")
+    stamp.context("Missing ViceCry build ID")
 }
 
 // A suffix alone does not prove this is a self-update artifact. The runner
@@ -289,19 +236,6 @@ mod tests {
         }
     }
 
-    fn fixture_with(source: Source, tag: &str, names: &[&str]) -> GitHubRelease {
-        let mut release = fixture(source, tag);
-        release.assets = names
-            .iter()
-            .map(|name| GitHubAsset {
-                name: (*name).into(),
-                size: 42,
-                browser_download_url: format!("{}/download/{tag}/{name}", source.page()),
-            })
-            .collect();
-        release
-    }
-
     #[test]
     fn accepts_only_canonical_paired_older_versions() {
         for tag in [
@@ -332,8 +266,7 @@ mod tests {
         .into();
         input[4].draft = true;
         input[5].prerelease = true;
-        // No installable asset at all (checksums alone do not help).
-        input[6].assets.clear();
+        input[6].assets.pop();
         input[7].assets.remove(0);
         assert_eq!(
             eligible(source, input)
@@ -342,38 +275,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["0.5.0", "0.4.15"]
         );
-        // A release whose checksums are missing can still be listed: the
-        // download then reports that it installs without verification.
-        let mut no_sums = fixture(source, "v0.5.5");
-        no_sums.assets.pop();
-        let listed = eligible(source, vec![no_sums]);
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].checksums_url, None);
-    }
-
-    #[test]
-    fn fresh_updates_prefer_the_setup_installer_and_rollback_prefers_the_zip() {
-        let source = Source::GitHub;
-        let tag = "v0.5.0";
-        let asset = |info: &UpdateInfo| {
-            super::super::asset_file_name(info.asset_url.as_deref().unwrap())
-        };
-        // Setup preferred, portable ZIP as the fallback, both verified.
-        let full = fixture_with(source, tag, &[SETUP_NAME, ASSET_NAME, CHECKSUMS_NAME]);
-        assert_eq!(&asset(&info_with(source, full.clone(), None, true).unwrap()), SETUP_NAME);
-        assert_eq!(&asset(&info_with(source, full.clone(), Some(tag), false).unwrap()), ASSET_NAME);
-        // A release without the Setup installer still updates through the ZIP.
-        let zip_only = fixture(source, tag);
-        assert_eq!(&asset(&info_with(source, zip_only.clone(), None, true).unwrap()), ASSET_NAME);
-        assert_eq!(&asset(&info_with(source, zip_only, None, false).unwrap()), ASSET_NAME);
-        // A setup-only release updates without the ZIP — except rollbacks,
-        // which must keep the paired-stamp verification the ZIP provides.
-        let setup_only = fixture_with(source, tag, &[SETUP_NAME, CHECKSUMS_NAME]);
-        assert_eq!(&asset(&info_with(source, setup_only, None, true).unwrap()), SETUP_NAME);
-        let setup_only = fixture_with(source, tag, &[SETUP_NAME, CHECKSUMS_NAME]);
-        assert!(info_with(source, setup_only, Some(tag), false).is_err());
-        // Neither installable asset: refused.
-        assert!(info_with(source, fixture_with(source, tag, &[CHECKSUMS_NAME]), None, true).is_err());
     }
 
     #[test]
@@ -415,7 +316,7 @@ mod tests {
         for nullable in [false, true] {
             let mut json = serde_json::json!({
                 "tag_name":"v0.5.0", "draft":false, "prerelease":false,
-                "html_url":"https://github.com/maximjames80-cell/ViceCry/releases/tag/v0.5.0"
+                "html_url":"https://github.com/upstream-oss/upstream-project/releases/tag/v0.5.0"
             });
             if nullable {
                 json["name"] = serde_json::Value::Null;

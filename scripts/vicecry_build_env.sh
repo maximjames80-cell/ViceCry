@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# VICECRY release build environment (sandbox helper, not part of the repo).
+# ViceCry release build environment (sandbox helper, not part of the repo).
 # Sources this file, then calls the build steps. Usage:
 #   source scripts/vicecry_build_env.sh && build_runtime && build_launcher
 # The build ID is the identity both executables must carry
 # (`VICECRY-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`), set once for the run.
 
-export REPO=/home/z/my-project/work/vicecry
+export REPO=/home/z/my-project/work/vicecry2
 export TOOLS=/home/z/my-project/work/tools
 export LLVM_BIN="$TOOLS/root/usr/lib/llvm-19/bin"
+# The prefix's clang-cl / lld-link load libclang-cpp / libLLVM from here.
+export LD_LIBRARY_PATH="$TOOLS/root/usr/lib/llvm-19/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export NSISDIR="$TOOLS/root/usr/share/nsis"
 export MAKENSIS="$TOOLS/root/usr/bin/makensis"
 export DXC="$TOOLS/dxc/bin/dxc"
@@ -30,13 +32,12 @@ vicecry_default_build_id() {
 }
 
 export VICECRY_BUILD_ID="${VICECRY_BUILD_ID:-$(vicecry_default_build_id)}"
-# The layer's F3/version panel shows the frozen release tag.
-export VICTORY_BUILD_NAME="v1.2.0"
-
-# 3 GB sandbox: thin LTO with one codegen unit keeps the published
-# optimization level inside the memory budget.
+# 4 GB sandbox: thin LTO, four codegen units and no debug info keep the
+# published optimization level inside the memory budget (the gpu crate
+# alone wants more than the machine has at codegen-units=1).
 export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-thin}
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-4}
+export CARGO_PROFILE_RELEASE_DEBUG=${CARGO_PROFILE_RELEASE_DEBUG:-false}
 export RUSTFLAGS="-C target-cpu=x86-64-v3"
 
 build_runtime() {

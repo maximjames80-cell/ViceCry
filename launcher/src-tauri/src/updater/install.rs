@@ -47,7 +47,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         );
         remaining -= bytes.len() as u64;
         if rel == Path::new("vicecry.exe")
-            || rel == Path::new("larp.exe")
+            || rel == Path::new("vicecry.exe")
             || rel == Path::new("vicecry-launcher.exe")
         {
             ensure!(
@@ -70,12 +70,12 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         installed_vicecry_exe
             || entries
                 .iter()
-                .any(|(path, _)| path == Path::new("larp.exe")),
+                .any(|(path, _)| path == Path::new("vicecry.exe")),
         "Downloaded release archive is missing the core executable"
     );
     ensure!(
         !installed_vicecry_exe || launcher_bytes.is_some(),
-        "Downloaded VICECRY release is missing vicecry-launcher.exe"
+        "Downloaded ViceCry release is missing vicecry-launcher.exe"
     );
 
     // Replace vicecry.exe first so if an external game process holds a lock we abort cleanly
@@ -83,14 +83,14 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
     let core = if installed_vicecry_exe {
         "vicecry.exe"
     } else {
-        "larp.exe"
+        "vicecry.exe"
     };
     entries.sort_by_key(|(rel, _)| rel != Path::new(core));
 
     if let Some(tag) = rollback {
         ensure!(
-            installed_vicecry_exe && !paths.contains("larp.exe"),
-            "This release predates paired VICECRY builds"
+            installed_vicecry_exe && !paths.contains("vicecry.exe"),
+            "This release predates paired ViceCry builds"
         );
         let launcher = launcher_bytes
             .as_deref()
@@ -120,7 +120,7 @@ fn linked(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
-pub(super) fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(m) => {
             ensure!(
@@ -206,7 +206,7 @@ impl Change<'_> {
 // A failed install or retired shader leaves a vacant path. Never overwrite
 // a file another process has put there in the meantime.
 #[cfg(windows)]
-pub(super) fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
+fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
     use windows::{Win32::Storage::FileSystem::MoveFileW, core::HSTRING};
     // SAFETY: both paths are owned, nul-terminated strings for the entire call.
     unsafe {
@@ -219,7 +219,7 @@ pub(super) fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-pub(super) fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
+fn move_to_vacant(from: &Path, to: &Path) -> Result<()> {
     fs::hard_link(from, to)?;
     fs::remove_file(from)?;
     Ok(())
@@ -297,7 +297,7 @@ impl<'a> Journal<'a> {
             let path = append_suffix(dest, ".old");
             ensure!(
                 metadata(&path)?.is_none(),
-                "A launcher backup already exists at {}. Close all VICECRY windows, wait for the old launcher to exit, then reopen VICECRY and retry.",
+                "A launcher backup already exists at {}. Close all ViceCry windows, wait for the old launcher to exit, then reopen ViceCry and retry.",
                 path.display()
             );
             path
@@ -418,7 +418,7 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
     ensure!(
         core.file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("vicecry.exe")),
-        "Select the VICECRY executable (vicecry.exe)"
+        "Select the ViceCry executable (vicecry.exe)"
     );
     crate::config::validate_path("vicecryExe", &core)?;
     let file = base.join("launcher-config.json");
@@ -428,7 +428,7 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
         // to first-run paths, potentially selecting the wrong game saves.
         ensure!(
             !bytes.starts_with(b"\xef\xbb\xbf"),
-            "Older launchers cannot read this configuration. Change and save a launcher setting, reopen VICECRY, then retry the rollback."
+            "Older launchers cannot read this configuration. Change and save a launcher setting, reopen ViceCry, then retry the rollback."
         );
         let cfg: Config = serde_json::from_slice(&bytes)
             .with_context(|| format!("Reading {}", file.display()))?;
@@ -445,9 +445,9 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
     };
     ensure!(
         expected.is_absolute() && expected.canonicalize().ok() == Some(core.canonicalize()?),
-        "The VICECRY path changed. Reopen the launcher before rolling back."
+        "The ViceCry path changed. Reopen the launcher before rolling back."
     );
-    Ok(core.parent().context("Missing VICECRY directory")?.to_owned())
+    Ok(core.parent().context("Missing ViceCry directory")?.to_owned())
 }
 
 pub(super) fn apply(
@@ -548,7 +548,7 @@ mod tests {
         .unwrap();
         fs::write(&file, &before).unwrap();
         let err = rollback_root(base, &current, &chosen).unwrap_err();
-        assert!(err.to_string().contains("reopen VICECRY"));
+        assert!(err.to_string().contains("reopen ViceCry"));
         assert_eq!(fs::read(&file).unwrap(), before);
         let before = &before[3..];
         fs::write(&file, before).unwrap();
@@ -576,7 +576,7 @@ mod tests {
     fn legacy_runner_cannot_be_a_rollback() {
         let mut writer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
         writer
-            .start_file("larp.exe", zip::write::SimpleFileOptions::default())
+            .start_file("vicecry.exe", zip::write::SimpleFileOptions::default())
             .unwrap();
         writer.write_all(b"legacy").unwrap();
         assert!(unpack(writer.finish().unwrap(), Some("v0.5.0")).is_err());
@@ -819,7 +819,7 @@ mod tests {
             assert_eq!(old.exists(), blocked);
             if blocked {
                 assert_eq!(fs::read(&old).unwrap(), b"previous");
-                assert!(error.unwrap_err().to_string().contains("reopen VICECRY"));
+                assert!(error.unwrap_err().to_string().contains("reopen ViceCry"));
             }
             for name in original {
                 assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
@@ -842,7 +842,7 @@ mod tests {
         let custom = [
             "shader-replace/1111222233334444.pixel.dxil",
             "data/settings.ini",
-            "larp.exe",
+            "vicecry.exe",
             "mods/vise.dll",
             "cache/test",
             "launcher-config.json",

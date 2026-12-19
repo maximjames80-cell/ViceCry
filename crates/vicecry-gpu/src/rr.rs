@@ -76,7 +76,7 @@ pub fn asked() -> bool {
         2 => true,
         _ => {
             static ENV: OnceLock<bool> = OnceLock::new();
-            *ENV.get_or_init(|| env_flag("VICECRY_RR").or_else(|| env_flag("DARNER_RR")).unwrap_or(false))
+            *ENV.get_or_init(|| env_flag("VICECRY_RR").or_else(|| env_flag("VICTORY_RR")).unwrap_or(false))
         }
     }
 }
@@ -279,7 +279,7 @@ fn map() -> Option<Result<&'static Map, &'static str>> {
     static MAP: OnceLock<Option<Result<Map, String>>> = OnceLock::new();
     MAP.get_or_init(|| {
         let raw = std::env::var("VICECRY_RR_GBUFFER")
-            .or_else(|_| std::env::var("DARNER_RR_GBUFFER"))
+            .or_else(|_| std::env::var("VICTORY_RR_GBUFFER"))
             .ok();
         let spec = raw.as_deref().unwrap_or(BUILT_IN).trim();
         if spec.eq_ignore_ascii_case("none") {
@@ -354,10 +354,10 @@ pub(crate) fn note_hit_distance(resource: usize) {
     *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((resource, crate::queue::presented() + 1));
 }
 
-/// Whether `VICECRY_RR_<name>` (or `DARNER_RR_<name>`) turns a part of the
+/// Whether `VICECRY_RR_<name>` (or `VICTORY_RR_<name>`) turns a part of the
 /// guides off: read once, as the environment is the launch's.
-fn turned_off(cell: &OnceLock<bool>, vicecry: &str, darner: Option<&str>) -> bool {
-    *cell.get_or_init(|| env_flag(vicecry).or_else(|| darner.and_then(env_flag)) == Some(false))
+fn turned_off(cell: &OnceLock<bool>, vicecry: &str, victory: Option<&str>) -> bool {
+    *cell.get_or_init(|| env_flag(vicecry).or_else(|| victory.and_then(env_flag)) == Some(false))
 }
 
 fn camera_off() -> bool {
@@ -372,7 +372,7 @@ fn translation_off() -> bool {
 
 fn hit_off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
-    turned_off(&OFF, "VICECRY_RR_HIT", Some("DARNER_RR_HIT"))
+    turned_off(&OFF, "VICECRY_RR_HIT", Some("VICTORY_RR_HIT"))
 }
 
 fn view(fresh: &std::ops::RangeInclusive<u64>) -> Option<View> {

@@ -2,7 +2,7 @@
 
 Keep exact replay output checks. Before changing a default, follow the [visual regression procedure](visual-regression.md) on matched gameplay runs as well. Isolate capture overhead from scored frame times.
 
-Use `replay` to test a shader change on a private snapshot with the title closed. The first supported workload is VICECRY's direct linear HDR RCAS pass after DLSS. The normal build omits the recorder, CLI, GPU timing and telemetry. A single pass can tell us whether that pass changed on one input. Only a separate matched gameplay run can establish a frame-rate gain.
+Use `replay` to test a shader change on a private snapshot with the title closed. The first supported workload is ViceCry's direct linear HDR RCAS pass after DLSS. The normal build omits the recorder, CLI, GPU timing and telemetry. A single pass can tell us whether that pass changed on one input. Only a separate matched gameplay run can establish a frame-rate gain.
 
 ## Build and capture
 
@@ -80,7 +80,7 @@ After offline equivalence, start a separate isolated run with `VICECRY_REPLAY_CA
 
 The existing `passrec` diagnostic records selected views and bounded constants. It can miss dynamic descriptor accesses. Its dumps cannot supply this contract. Translated game shaders, indirect dispatches, graphics, RT, aliasing, additional queues and whole frames remain unsupported. Supporting another pass requires accounting for every bound resource and mutable intermediate, then establishing live output parity before scoring.
 
-This is an independent VICECRY implementation. These GPL-3.0-or-later projects informed the design.
+This is an independent ViceCry implementation. These GPL-3.0-or-later projects informed the design.
 
 - [ReVIctory replay by zeex64 / ReTerryDavis](https://github.com/ReTerryDavis/ReVIctory/tree/dd307da3d8d33d38b29e1eb2dabd3cb9c9ac0967/crates/victory-replay) separates recording and playback but depends on its own GPU layer.
 - [Butucas replay limitations](https://github.com/lennix1337/butucas-build/blob/29349428c0fa7f8e8f7c11423dffe19785514125/docs/replay.md) and [reversed-order experiments](https://github.com/lennix1337/butucas-build/blob/29349428c0fa7f8e8f7c11423dffe19785514125/docs/tried.md) by lennix1337 and contributors informed the completeness and ordering checks.

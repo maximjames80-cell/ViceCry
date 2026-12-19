@@ -282,7 +282,7 @@ pub const USER_QUAD_MASK: u32 = 0x109;
 /// drivers (seen on generations 20 to 50, drivers 566 to 621) return stale
 /// values for some reads of root constants at a row the code names, in pixel
 /// programs of mesh-shader pipelines (objects drawn black or flashing). The
-/// same rows read at an unknown row are always right. Ported from LarpCity #2811.
+/// same rows read at an unknown row are always right. Ported from the upstream fork #2811.
 pub const USER_ZERO: u32 = 0x10a;
 /// `RootType::Other` code of a packed 32-bit user-data dword holding 2-bit
 /// `(bias >> 2)` alignment shifts (`0, 4, 8, or 12` bytes) for up to 16
@@ -349,6 +349,7 @@ static VIEW_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 /// See [`VIEW_LIMIT`]: `null_slot` is the last slot of the host's view heap, kept null.
 pub fn set_view_heap_limit(null_slot: u32) {
     VIEW_LIMIT.store(null_slot, std::sync::atomic::Ordering::Relaxed);
+    super::key::settings_changed();
 }
 
 /// See [`VIEW_LIMIT`]: the null slot shaders translated now clamp view indices to (0: none).
@@ -365,6 +366,7 @@ static TITLE_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 /// See [`TITLE_LIMIT`].
 pub fn set_view_title_limit(null_slot: u32) {
     TITLE_LIMIT.store(null_slot, std::sync::atomic::Ordering::Relaxed);
+    super::key::settings_changed();
 }
 
 /// See [`TITLE_LIMIT`].
@@ -1202,6 +1204,8 @@ impl Shader {
                             (6, _) => "class.Texture1DArray<vector<float, 4> >",
                             (7, 5) => "class.Texture2DArray<vector<uint, 4> >",
                             (7, _) => "class.Texture2DArray<vector<float, 4> >",
+                            (9, 5) => "class.TextureCubeArray<vector<uint, 4> >",
+                            (9, _) => "class.TextureCubeArray<vector<float, 4> >",
                             (10, 5) => "class.Buffer<vector<uint, 4> >",
                             _ => "class.Buffer<vector<float, 4> >",
                         };
@@ -1524,6 +1528,9 @@ impl Shader {
 
         // dxil-spirv's structurizer (vkd3d-proton v3.1-83 and later) takes
         // the module as the lowering made it, once every loop has one latch.
+        if super::translator_facts().join_edges {
+            self.m.skip_empty_edges();
+        }
         self.m.single_latches();
         self.m.shape_loops();
         let bitcode = self.m.write();

@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parent.parent
 DOWNLOAD = Path("/home/z/my-project/download")
 STAGE = Path("/home/z/my-project/work/release-stage")
 PAYLOAD_NAME = "vicecry-win64"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 BUILD_ID = os.environ["VICECRY_BUILD_ID"]
 BUILD_ID_RE = re.compile(rb"VICECRY-BUILD-ID:([0-9a-f]{12}-\d{14});")
 SHADER_RE = re.compile(r"^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)$")
@@ -158,7 +158,7 @@ def main() -> None:
 
     # Refresh the source archive with the same layout as a GitHub snapshot.
     source_zip = STAGE / "ViceCry-main.zip"
-    skip_dirs = {"target", "node_modules", "dist", "release-stage", ".git"}
+    skip_dirs = {"target", "node_modules", "dist", "release-stage", ".git", ".pnpm-store"}
     with zipfile.ZipFile(source_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for file in sorted(REPO.rglob("*")):
             rel = file.relative_to(REPO)

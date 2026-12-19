@@ -110,7 +110,7 @@ fn tracking_map<'a>(
 fn probe_frames() -> Option<u64> {
     static FRAMES: OnceLock<Option<u64>> = OnceLock::new();
     let frames = (*FRAMES.get_or_init(|| {
-        let val = std::env::var("VICECRY_RR_PROBE").or_else(|_| std::env::var("DARNER_RR_PROBE")).ok()?;
+        let val = std::env::var("VICECRY_RR_PROBE").or_else(|_| std::env::var("VICTORY_RR_PROBE")).ok()?;
         match val.trim().parse::<u64>().ok()? {
             0 => None,
             1 => Some(120),

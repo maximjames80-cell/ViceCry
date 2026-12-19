@@ -2,6 +2,11 @@ use super::*;
 
 pub(super) const RAW_MOUSE_THREAD: &str = "VICECRY_MOUSE_RAW_THREAD";
 
+/// The ray tracing mode every launch passes as `VICECRY_RT`, whatever the stored
+/// `launch.rt` says (the config loader normalizes it to this too). PC Setup
+/// reads it to describe the mode the game actually runs with.
+pub(crate) const LAUNCH_RT: &str = "hardware";
+
 // A manual uninstall can leave the backup and INI beside the restored
 // loader. Only read contents when the two nonempty files are the same size.
 pub(super) fn different_loaders(game_dir: &Path) -> std::io::Result<bool> {
@@ -78,6 +83,7 @@ pub(super) const MANAGED_VICECRY_ENV_KEYS: &[&str] = &[
     "VICECRY_DLSS_PRESET",
     "VICECRY_DLSS_INT8",
     "VICECRY_DLSS_INT8_DIR",
+    "VICECRY_DLSS_INT8_FG",
     "VICECRY_OWNED",
     "VICECRY_RT",
     "VICECRY_SUBRENDER_WORKERS",
@@ -91,6 +97,7 @@ pub(super) const MANAGED_VICECRY_ENV_KEYS: &[&str] = &[
     "VICECRY_VSYNC",
     "VICECRY_ASYNC_COMPUTE",
     "VICECRY_WEATHER_FIX",
+    "VICECRY_RAIN_FIX",
     "VICECRY_DS_TRIGGERS",
     "VICECRY_DS_HAPTICS",
     "VICECRY_DS_TRIGGER_STRENGTH",
@@ -125,7 +132,29 @@ pub(super) fn prepare_command_for_adapter(
     kind: Kind,
     warp: Option<&std::ffi::OsStr>,
 ) -> Result<Command> {
-    build(&LaunchContext, config, root, kind, warp, true)
+    prepare_command_for_gpu(config, root, kind, warp, || Some("ampere".into()))
+}
+
+#[cfg(all(windows, test))]
+pub(super) fn prepare_command_for_gpu(
+    config: &Config,
+    root: &Path,
+    kind: Kind,
+    warp: Option<&std::ffi::OsStr>,
+    nvidia_arch: fn() -> Option<String>,
+) -> Result<Command> {
+    build_for_adapter(
+        &LaunchContext,
+        config,
+        root,
+        kind,
+        true,
+        LaunchAdapter {
+            warp,
+            display: None,
+            nvidia_arch,
+        },
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -141,6 +170,7 @@ pub(crate) fn dry_check(mut config: Config) -> Result<String> {
         Kind::Play,
         ctx.inherited("VICECRY_WARP"),
         false,
+        None,
     )?;
     ctx.preflight(&child, true)
 }
@@ -152,7 +182,44 @@ pub(super) fn build(
     kind: Kind,
     warp: Option<&std::ffi::OsStr>,
     write: bool,
+    display: Option<(u32, u32)>,
 ) -> Result<Command> {
+    build_for_adapter(
+        ctx,
+        config,
+        root,
+        kind,
+        write,
+        LaunchAdapter {
+            warp,
+            display,
+            nvidia_arch: || {
+                let hw = crate::hardware::detect();
+                (hw.vendor_id == Some(0x10de)).then_some(hw.arch)
+            },
+        },
+    )
+}
+
+struct LaunchAdapter<'a> {
+    warp: Option<&'a std::ffi::OsStr>,
+    display: Option<(u32, u32)>,
+    nvidia_arch: fn() -> Option<String>,
+}
+
+fn build_for_adapter(
+    ctx: &LaunchContext,
+    config: &Config,
+    root: &Path,
+    kind: Kind,
+    write: bool,
+    adapter: LaunchAdapter<'_>,
+) -> Result<Command> {
+    let LaunchAdapter {
+        warp,
+        display,
+        nvidia_arch,
+    } = adapter;
     let paths = &config.paths;
     config::validate_runner_target(&paths.vicecry_exe)?;
     if let Some(reason) = crate::cpu::incompatibility(&paths.vicecry_exe) {
@@ -188,7 +255,7 @@ pub(super) fn build(
     let Some(dir) = shader_replace else {
         #[cfg(target_os = "linux")]
         anyhow::bail!(
-            "Missing shader-replace folder. Extract the complete Linux archive or fix Shader Replacements in Settings."
+            "Missing shader-replace folder. Extract the complete Linux archive or fix Settings → Advanced → Overrides → Shader replacements folder."
         );
         #[cfg(windows)]
         anyhow::bail!(
@@ -217,10 +284,10 @@ pub(super) fn build(
             && paths
                 .bindings
                 .try_exists()
-                .context("Checking the key bindings file (Settings -> Keybinds)")?;
+                .context("Checking the key bindings file (Settings → Launcher → Folders → Key bindings file)")?;
         if saved_bindings {
             config::validate_path("bindings", &paths.bindings)
-                .context("Key bindings file (Settings -> Keybinds)")?;
+                .context("Key bindings file (Settings → Launcher → Folders → Key bindings file)")?;
         }
         let data = config::data_dir(&paths.data_dir)?;
         child.env("VICECRY_DATA_DIR", data);
@@ -296,55 +363,56 @@ pub(super) fn build(
             ctx.inherited("VICECRY_XESS_PATH")
                 .unwrap_or(xess_dir.as_os_str()),
         );
-    if let Some(ref dir) = streamline_dir {
-        child.env(
-            "VICECRY_STREAMLINE_DIR",
-            ctx.inherited("VICECRY_STREAMLINE_DIR")
-                .unwrap_or(dir.as_os_str()),
-        );
+    let streamline_dir = ctx
+        .inherited("VICECRY_STREAMLINE_DIR")
+        .or_else(|| streamline_dir.as_deref().map(Path::as_os_str));
+    if let Some(dir) = streamline_dir {
+        child.env("VICECRY_STREAMLINE_DIR", dir);
     }
     let saved_settings = if paths.data_dir.is_absolute() {
         settings::load(&paths.data_dir).unwrap_or_default()
     } else {
         Values::new()
     };
-    let xess_fg_mult = if saved_settings.get("frame_generator").map(String::as_str) == Some("xess")
+    let choice = FrameGenChoice::resolve(|key| ctx.inherited(key), &saved_settings);
+    if kind == Kind::Play
+        && let Some(rate) = choice.xess
     {
-        match ctx
-            .inherited("VICECRY_FRAME_GENERATION")
-            .and_then(|s| s.to_str())
-            .or_else(|| saved_settings.get("frame_generation").map(String::as_str))
-        {
-            Some("2x") => Some("2"),
-            Some("3x") => Some("3"),
-            Some("4x") => Some("4"),
-            _ => None,
-        }
-    } else {
-        None
+        child.env("VICECRY_XESS_FG", rate.to_string());
+    }
+    let runtime = dlss_fg_runtime(launch, streamline_dir.is_some(), choice, nvidia_arch);
+    let mfg = match resolve_mfg_unlocker(root, &paths.game_dir, launch, runtime) {
+        Ok(path) => path,
+        // A stale optional DLL path must not block offline preparation, or
+        // Play when DLSS frame generation is only kept ready for F10.
+        Err(error) if kind == Kind::Play && choice.starts_dlss() => return Err(error),
+        Err(_) => None,
     };
-    if let Some(mult) = xess_fg_mult {
-        if kind == Kind::Play {
-            child.env("VICECRY_XESS_FG", mult);
+    if let Some(ref path) = mfg {
+        child.env("VICECRY_MFG_UNLOCKER", path);
+        if write && kind == Kind::Play {
+            mark_mfg_menu_seen(root);
         }
+    } else if runtime == DlssFg::Int8 {
+        child.env("VICECRY_DLSS_INT8_FG", "1");
+    }
+    // With Auto and Ultrawide the game fills the display at its own size and
+    // applies uw-options.ini. A requested size would replace both.
+    let output = if launch.resolution != DEFAULT {
+        Some(launch.resolution.as_str())
+    } else if crate::hardware::ultrawide_display(launch.ultrawide, display).is_some() {
+        None
     } else {
-        match resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some()) {
-            Ok(Some(mfg)) => {
-                child.env("VICECRY_MFG_UNLOCKER", mfg);
-                if write && kind == Kind::Play {
-                    mark_mfg_menu_seen(root);
-                }
-            }
-            // A stale optional DLL path must not block offline preparation.
-            Err(error) if kind == Kind::Play => return Err(error),
-            _ => {}
-        }
-    }
-    if launch.resolution != DEFAULT {
+        let size = crate::hardware::default_resolution(&launch.console, display);
+        (size != crate::hardware::default_resolution(&launch.console, None)).then_some(size)
+    };
+    if let Some(output) = output {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
-        child.env(resolution.env.unwrap(), &launch.resolution);
+        child.env(resolution.env.unwrap(), output);
     }
-    if launch.dlss_int8 != "off" {
+    // The INT8 proxy and Unlocker both hook NGX. Never load them together,
+    // including when the user selected INT8 upscaling with Ada 3x/4x.
+    if launch.dlss_int8 != "off" && mfg.is_none() {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
             .unwrap_or_else(|| root.join("dlss-int8"));
         child
@@ -352,7 +420,7 @@ pub(super) fn build(
             .env("VICECRY_DLSS_INT8_DIR", dir);
     }
     child
-        .env("VICECRY_RT", "hardware")
+        .env("VICECRY_RT", LAUNCH_RT)
         .env("VICECRY_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
     // Optional mods never block shader preparation or Play. A missing
     // custom folder is reported in Mods and can be cleared there.
@@ -375,6 +443,9 @@ pub(super) fn build(
     // Auto inherits both overrides, including a disabled HID reader. Native
     // wins over SDL in the runtime, so reset that preference when requesting
     // SDL. Auto mode still allows HID fallback if SDL cannot open the pad.
+    // `VICECRY_SDL` (`0` keeps SDL3.dll unloaded, for triage of a pad crash) is
+    // set by hand and never set or cleared here, as with `VICECRY_SDL_PATH`:
+    // managing it would clear it before every launch.
     match launch.ds_input {
         PlayStationInput::Auto => {}
         PlayStationInput::Native => {
@@ -404,11 +475,12 @@ pub(super) fn build(
         child.env("VICECRY_OWNED", owned.join(","));
     }
 
+    if launch.subrender_workers == 0 {
+        child.env_remove("VICECRY_SUBRENDER_WORKERS");
+    } else {
+        child.env("VICECRY_SUBRENDER_WORKERS", launch.subrender_workers.to_string());
+    }
     child
-        .env(
-            "VICECRY_SUBRENDER_WORKERS",
-            launch.subrender_workers.to_string(),
-        )
         .env(
             "VICECRY_LAZY_PIPELINES",
             if launch.lazy_pipelines { "1" } else { "0" },
@@ -435,6 +507,11 @@ pub(super) fn build(
     if launch.weather_fix {
         child.env("VICECRY_WEATHER_FIX", "1");
     }
+    if kind == Kind::Play && launch.rain_fix {
+        child.env("VICECRY_RAIN_FIX", "1");
+    } else {
+        child.env_remove("VICECRY_RAIN_FIX");
+    }
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
     if !launch.ds_triggers {
@@ -459,52 +536,82 @@ pub(super) fn build(
         child.env("VICECRY_DSTORAGE_CACHE_GB", cap.to_string());
     }
 
-    // Small-card mode (ViceCry Boost sets a 3 GB budget on ~4 GB cards).
-    // Upstream 0.7.x leaves these opt-in; on a 4 GB card they trade nothing:
-    // adaptive texture job limits and matched storage priority smooth frame
-    // pacing, upload-tail reuse and striped sweeps cut per-frame overhead,
-    // pipeline preloads and early-depth recovery remove in-game hitches, and
-    // none of them lowers rendered quality. Set before the shader-preparation
-    // return so translations and gameplay always agree (one cache rebuild).
-    if launch.card_budget.is_some_and(|mb| mb > 0 && mb <= 4096) {
-        child
-            .env("VICECRY_ADAPTIVE_MIP_LIMITS", "1")
-            .env("VICECRY_UPLOAD_TAILS", "1")
-            .env("VICECRY_STRIPED_SWEEP", "1")
-            .env("VICECRY_WARM_SIBLINGS", "1")
-            .env("VICECRY_CUT_PSO_PRELOAD", "1")
-            .env("VICECRY_DSTORAGE_PRIORITY", "match")
-            .env("VICECRY_RECORD_PRIORITY", "1")
-            .env("VICECRY_TEXTURE_AT_CACHE", "1")
-            .env("VICECRY_EARLY_DEPTH_RECOVER", "1")
-            .env("VICECRY_HOST_RAM_FLOOR_MB", "512");
-        // Texture shimmer and flicker at the budget's smaller internal scene:
-        // the mip chain sampled at the display's rate shimmers (the engine
-        // defaults VICECRY_MIP_BIAS to auto-soft for a budgeted run), and the
-        // title's own anisotropic sample counts no longer cover the deeper
-        // minification chain. An 8x minimum on the samplers that already pay
-        // for anisotropic filtering calms the shimmer; point, bilinear and
-        // comparison samplers are untouched. A value the player set by hand
-        // wins: not a managed key, and only set when none is inherited.
-        if ctx.inherited("VICECRY_ANISO").is_none() {
-            child.env("VICECRY_ANISO", "8");
-        }
-    }
-
     if kind == Kind::Shaders {
         return Ok(child);
     }
+    // ViceCry stability package: at a 4 GB budget or below, the console's
+    // 1080p sample counts no longer cover the deeper minification chain, so
+    // ground detail, decals and fence lines shimmer and flicker. An
+    // anisotropic minimum stops it (see vicecry-gpu's aniso.rs). A hand-set
+    // VICECRY_ANISO wins: the key is not a managed variable, so it passes
+    // through untouched and the launcher only fills the gap.
+    let small_budget = launch.card_budget.is_some_and(|mb| mb <= 4096)
+        || crate::hardware::detect()
+            .vram_bytes
+            .is_some_and(|bytes| bytes > 0 && bytes <= 9 * (1 << 30) / 2);
+    if small_budget {
+        if std::env::var_os("VICECRY_ANISO").is_none() {
+            child.env("VICECRY_ANISO", "8");
+        }
+        // The host-RAM floor keeps Windows out of the pagefile during
+        // crowded scenes: new optional host copies wait when free system
+        // RAM dips under it. A hand-set value wins (not a managed key).
+        if std::env::var_os("VICECRY_HOST_RAM_FLOOR_MB").is_none() {
+            child.env("VICECRY_HOST_RAM_FLOOR_MB", "512");
+        }
+    }
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);
-    // The VRAM Budget (Settings -> Quality & World): a `--card-budget` the
-    // engine's run command names (`VICTORY_VRAM_BUDGET_MB` inside it), or no
-    // flag and the card's own memory when the slider says Auto.
-    if let Some(value) = launch.card_budget {
-        child.arg("--card-budget").arg(value.to_string());
+    for (flag, value) in [
+        ("--stream-budget", launch.stream_budget),
+        ("--card-budget", launch.card_budget),
+    ] {
+        if let Some(value) = value {
+            child.arg(flag).arg(value.to_string());
+        }
     }
     child.arg("--");
     if launch.skip_intro {
         child.arg("-skipToIIS");
     }
     Ok(child)
+}
+
+#[cfg(all(windows, test))]
+mod sdl_switch_tests {
+    use super::*;
+
+    /// `VICECRY_SDL=0` rules SDL out of a pad crash from the user's own
+    /// environment: no input mode sets or removes it, and the launcher does
+    /// not clear it as one of its own.
+    #[test]
+    fn vicecry_sdl_triage_switch_passes_through_every_input_mode() {
+        const KEY: &str = "VICECRY_SDL";
+        assert!(!is_managed_vicecry_env(KEY), "{KEY} must reach the game when set by hand");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                vicecry_exe: root.join("vicecry.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for mode in [PlayStationInput::Auto, PlayStationInput::Native, PlayStationInput::Sdl] {
+            config.launch.ds_input = mode;
+            for kind in [Kind::Play, Kind::Shaders] {
+                let child = prepare_command(&config, &root, kind).unwrap();
+                assert!(
+                    !child.get_envs().any(|(key, _)| key.eq_ignore_ascii_case(KEY)),
+                    "{KEY} named by the launch in {mode:?} for {kind:?}"
+                );
+            }
+        }
+    }
 }

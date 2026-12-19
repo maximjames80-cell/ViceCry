@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-Copies a GitHub release of VICECRY to the git.gtahub.st mirror (Forgejo), which the launcher's updater uses when GitHub is down.
+Copies a GitHub release of ViceCry to the git.mirrorhost.example mirror (Forgejo), which the launcher's updater uses when GitHub is down.
 
 .DESCRIPTION
-Pushes main and all tags to https://github.com/maximjames80-cell/ViceCry, creates the release for -Tag with the
+Pushes main and all tags to https://git.mirrorhost.example/upstream/upstream-project, creates the release for -Tag with the
 GitHub release's title and notes (unless it exists), and uploads vicecry-win64.zip and SHA256SUMS.txt
 from -Dist. VICECRY-Setup.exe and vicecry-linux-x86_64.tar.gz are included when listed in SHA256SUMS.txt.
 Each artifact is checked against its own checksum before anything is uploaded.
@@ -23,7 +23,7 @@ param(
     [Parameter(Mandatory)][string]$Tag,
     [string]$Dist = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'),
     [string]$TokenFile = '',
-    [string]$Owner = 'maximjames80-cell',
+    [string]$Owner = 'upstream',
     [string]$Repo = 'vicecry',
     [switch]$CheckAssets
 )
@@ -56,25 +56,11 @@ if ($CheckAssets) {
 $token = if ($TokenFile) { (Get-Content -LiteralPath $TokenFile -Raw).Trim() } else { $env:GTAHUB_TOKEN }
 if (-not $token) { throw 'No token: pass -TokenFile or set GTAHUB_TOKEN.' }
 $headers = @{ Authorization = "token $token" }
-$api = "https://git.gtahub.st/api/v1/repos/$Owner/$Repo"
+$api = "https://git.mirrorhost.example/api/v1/repos/$Owner/$Repo"
 $root = Split-Path -Parent $PSScriptRoot
 
-$zip = Join-Path $Dist 'vicecry-win64.zip'
-$setup = Join-Path $Dist 'ViceCrySetup.exe'
-$sums = Join-Path $Dist 'SHA256SUMS.txt'
-foreach ($f in $zip, $sums) { if (-not (Test-Path -LiteralPath $f)) { throw "Missing $f" } }
-$sumsText = Get-Content -LiteralPath $sums -Raw
-$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
-if ($sumsText -notmatch [regex]::Escape($hash)) { throw "SHA256SUMS.txt does not list $hash" }
-$assets = @($zip, $sums)
-if (Test-Path -LiteralPath $setup) {
-    $setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLower()
-    if ($sumsText -notmatch [regex]::Escape($setupHash)) { throw "SHA256SUMS.txt does not list $setupHash for ViceCrySetup.exe" }
-    $assets = @($zip, $setup, $sums)
-}
-
 # Validate the source release before making any change on the mirror.
-$ghJson = gh release view $Tag -R maximjames80-cell-oss/vicecry --json tagName,name,body
+$ghJson = gh release view $Tag -R upstream-oss/upstream-project --json tagName,name,body
 if ($LASTEXITCODE -ne 0 -or -not $ghJson) {
     throw "Could not read the GitHub release $Tag (gh exit $LASTEXITCODE)."
 }
@@ -84,7 +70,7 @@ if ($gh.tagName -cne $Tag) { throw "Expected GitHub release $Tag." }
 # Code and tags. The token goes in a header for this one command only.
 # git reports progress on stderr, which Windows PowerShell 5.1 would turn into an error.
 $ErrorActionPreference = 'Continue'
-& git -C $root -c "http.extraHeader=Authorization: token $token" push "https://git.gtahub.st/$Owner/$Repo.git" 'HEAD:refs/heads/main' --tags 2>&1 | ForEach-Object { "$_" }
+& git -C $root -c "http.extraHeader=Authorization: token $token" push "https://git.mirrorhost.example/$Owner/$Repo.git" 'HEAD:refs/heads/main' --tags 2>&1 | ForEach-Object { "$_" }
 $pushed = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if ($pushed -ne 0) { throw "git push failed ($pushed)" }

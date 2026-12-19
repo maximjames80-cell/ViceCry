@@ -1,23 +1,18 @@
 import { createDesktopShortcut, removeDesktopShortcut, type CreateShortcutResult, type RemoveShortcutResult } from '../api/launcherShell'
 import { flashSaved, setNotice } from '../feedback'
 import { t } from '../i18n'
-import { applyAnimationsPref } from '../palette'
 import { saveConfig } from '../persistence'
 import { el, tx } from '../render'
-import { getSoundPrefs } from '../sound'
 import { state } from '../state'
 import { renderSwitch } from '../ui'
 import { views } from '../views'
 
 let savingWindowState: boolean | undefined
-let savingAnimations: boolean | undefined
 let editingShortcut = false
 let shortcutError: typeof state.notice
 
 export function renderLauncherRows(): string {
   const checked = savingWindowState ?? state.config.rememberWindowState ?? true
-  const anims = savingAnimations ?? state.config.animations ?? true
-  const sounds = getSoundPrefs()
   const disabled = editingShortcut ? ' disabled' : ''
   return `
     <div class="setting-row" data-row-key="rememberWindowState">
@@ -28,39 +23,10 @@ export function renderLauncherRows(): string {
         ${renderSwitch('launcher', 'rememberWindowState', 'Remember window size and maximized state', checked, savingWindowState !== undefined)}
       </div>
     </div>
-    <div class="setting-row" data-row-key="animations">
-      <div class="setting-info">
-        <label class="setting-label" for="launcher-animations">${tx('Animations')}</label>
-        <p class="setting-desc">${tx('Motion for panels, menus and highlights. Turn off for maximum stability or on slow machines.')}</p>
-      </div>
-      <div class="setting-control-cell">
-        ${renderSwitch('launcher', 'animations', 'Animations', anims, savingAnimations !== undefined)}
-      </div>
-    </div>
-    <div class="setting-row" data-row-key="soundEnabled">
-      <div class="setting-info">
-        <label class="setting-label" for="launcher-soundEnabled">${tx('Interface sounds')}</label>
-        <p class="setting-desc">${tx('Hover and click sounds in the launcher. Turn off for a silent launcher.')}</p>
-      </div>
-      <div class="setting-control-cell">
-        ${renderSwitch('launcher', 'soundEnabled', 'Interface sounds', sounds.enabled)}
-      </div>
-    </div>
-    <div class="setting-row" data-row-key="soundVolume">
-      <div class="setting-info">
-        <label class="setting-label" for="launcher-soundVolume">${tx('Sound volume')}</label>
-        <p class="setting-desc">${tx('How loud interface sounds play.')}</p>
-      </div>
-      <div class="setting-control-cell volume-control">
-        <input type="range" id="launcher-soundVolume" data-launcher="soundVolume" min="0" max="100" step="5"
-          value="${Math.round(sounds.volume * 100)}" aria-label="${tx('Sound volume')}">
-        <span class="slider-readout" id="launcher-soundVolume-readout">${Math.round(sounds.volume * 100)}%</span>
-      </div>
-    </div>
     ${state.boot?.platform?.shortcut === false ? '' : `<div class="setting-row" data-row-key="desktopShortcut">
       <div class="setting-info">
         <span class="setting-label" id="shortcut-label">${tx('Desktop shortcut')}</span>
-        <p class="setting-desc">${tx('One click starts the game with these settings, without opening the launcher.')}</p>
+        <p class="setting-desc">${tx('Creates a shortcut that launches straight into the game.')}</p>
       </div>
       <div class="setting-control-cell shortcut-actions" role="group" aria-labelledby="shortcut-label">
         <button type="button" class="btn sm" id="shortcut-create" data-shortcut="create"${disabled}>${tx('Create shortcut')}</button>
@@ -94,35 +60,10 @@ export async function setWindowPreference(input: HTMLInputElement, value = input
   }
 }
 
-export async function setAnimationsPreference(input: HTMLInputElement, value = input.checked): Promise<void> {
-  if (state.updateInstalling || savingAnimations !== undefined) return
-  savingAnimations = value
-  input.disabled = true
-  applyAnimationsPref(value)
-  try {
-    await saveConfig(t('Animations'), { key: 'animations', value }, async () => {
-      const current = el<HTMLInputElement>('launcher-animations') ?? input
-      await setAnimationsPreference(current, value)
-      views.refreshSettingsViewPreservingFocus()
-    })
-    flashSaved(t('Saved'))
-  } catch {
-    applyAnimationsPref(state.config.animations ?? true)
-  } finally {
-    savingAnimations = undefined
-    const current = el<HTMLInputElement>('launcher-animations')
-    if (current) {
-      current.checked = state.config.animations ?? true
-      current.disabled = false
-      if (document.activeElement === document.body) current.focus({ preventScroll: true })
-    }
-  }
-}
-
 function shortcutMessage(result: CreateShortcutResult | RemoveShortcutResult): string {
   switch (result) {
-    case 'created': return t('Shortcut "VICECRY" created on the desktop')
-    case 'updated': return t('Shortcut "VICECRY" updated on the desktop')
+    case 'created': return t('Shortcut "ViceCry" created on the desktop')
+    case 'updated': return t('Shortcut "ViceCry" updated on the desktop')
     case 'removed': return t('Desktop shortcut removed')
     case 'absent': return t('No quick-play shortcut found')
   }

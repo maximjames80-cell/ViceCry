@@ -49,7 +49,7 @@ fn add(i: usize, n: u64) {
 
 type Fill = (usize, usize, usize);
 
-// Adapted from SnakeD's larpcity/larp #5409 (07309a08, GPL-3.0-or-later).
+// Adapted from SnakeD's upstream #5409 (07309a08, GPL-3.0-or-later).
 // Only consecutive fills whose sources touch or overlap can share a check.
 // The union stays a single interval, so no unrelated mapping is held across
 // a gap. Keep recording order, including when scratch destinations overlap.
@@ -190,7 +190,6 @@ impl AtClose {
                 readable,
                 |(dst, src, len)| crate::safecopy::copy_known(src as *const u8, dst as *mut u8, len),
                 |(dst, src, len)| {
-                    let _read = crate::safecopy::step();
                     crate::host::copy_mapped(dst as *mut u8, src as *const u8, len, false);
                 },
             );

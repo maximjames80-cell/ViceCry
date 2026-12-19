@@ -21,8 +21,9 @@ SHADERS = (
 )
 FILES = (
     "LICENSE", "CHANGELOG.md", "README.md", "vicecry.exe",
+    "licenses/Archivo-OFL.txt",
     "licenses/D3D12MA-LICENSE.txt", "licenses/D3D12MA-NOTICES.txt",
-    "licenses/VI-Ultrawide-CREDITS.txt", "linux/README.md",
+    "licenses/NIS-LICENSE.txt", "licenses/VI-Ultrawide-CREDITS.txt", "linux/README.md",
     "linux/common.sh", "linux/run.sh", "linux/setup.sh", *SHADERS,
 )
 
@@ -36,16 +37,19 @@ class PackageTests(unittest.TestCase):
         self.output = self.base / "vicecry-linux-x86_64.tar.gz"
         self.command = self.base / "package.py"
         shutil.copyfile(Path(__file__).resolve().parents[1] / "package.py", self.command)
-        self.launcher = self.base / "launcher.py"
-        self.launcher.write_bytes(b"import sys\r\nprint(sys.argv[1])\r\n")
         for name in FILES:
             file = self.portable / name
             file.parent.mkdir(exist_ok=True, parents=True)
             file.write_bytes(name.encode() + b"\r\n")
 
-    def package(self, *extra, success=True):
+        self.args = self.launcher_args()
+        self.launcher = self.args[1]
+
+    def package(self, *extra, success=True, args=None):
+        if args is None:
+            args = self.args
         result = subprocess.run(
-            [sys.executable, "-B", self.command, self.portable, self.output, *extra],
+            [sys.executable, "-B", self.command, self.portable, self.output, *args, *extra],
             capture_output=True, text=True, cwd=self.portable,
         )
         if success:
@@ -54,33 +58,35 @@ class PackageTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("Traceback", result.stderr)
 
-    def candidate(self):
+    def launcher_args(self):
         path = self.base / "native launcher"
         commit = "a" * 40
         build = commit[:12] + "-20260101000000"
         marker = f"VICECRY-BUILD-ID:{build};".encode()
         (self.portable / "vicecry.exe").write_bytes(marker)
         header = b"\x7fELF\x02\x01\x01".ljust(16, b"\0") + b"\x03\x00\x3e\x00"
-        source = f"ViceCry-SOURCE:{commit}:1.2.3;".encode()
+        source = f"VICECRY-SOURCE:{commit}:1.2.3;".encode()
         path.write_bytes(header.ljust(64, b"\0") + marker + b"\r\n\0" + source)
         return ["--native", path, "--commit", commit, "--version", "1.2.3",
                 "--build-id", build, "--sha256", hashlib.sha256(path.read_bytes()).hexdigest()]
 
-    def test_candidate_is_byte_exact_executable_deterministic_and_opt_in(self):
-        args = self.candidate()
-        self.package(*args)
+    def test_tauri_is_the_only_entry_and_is_byte_exact(self):
+        self.package()
         with tarfile.open(self.output) as archive:
-            item = archive.getmember("vicecry/vicecry-launcher-native")
+            item = archive.getmember("vicecry/vicecry-launcher")
             self.assertEqual((item.mode, item.uid, item.gid, item.mtime), (0o755, 0, 0, 0))
-            self.assertEqual(archive.extractfile(item).read(), args[1].read_bytes())
-            self.assertIn(b"launcher.py", archive.extractfile("vicecry/vicecry-launcher").read())
+            self.assertEqual(archive.extractfile(item).read(), self.launcher.read_bytes())
+            self.assertEqual([n for n in archive.getnames() if "launcher" in n], [item.name])
             self.assertNotIn("vicecry/vicecry-launcher.exe", archive.getnames())
-        first = self.output.read_bytes()
-        self.package(*args)
-        self.assertEqual(self.output.read_bytes(), first)
 
-    def test_bad_candidates_never_replace_a_previous_archive(self):
-        args = self.candidate()
+    def test_missing_launcher_arguments_preserve_previous_archive(self):
+        self.output.write_bytes(b"previous")
+        for args in ([], self.args[:2], self.args[2:]):
+            self.package(args=args, success=False)
+        self.assertEqual(self.output.read_bytes(), b"previous")
+
+    def test_bad_launchers_never_replace_a_previous_archive(self):
+        args = self.args
         self.output.write_bytes(b"previous")
         path = args[1]
         blob = path.read_bytes()
@@ -89,25 +95,22 @@ class PackageTests(unittest.TestCase):
                     blob.replace(b"20260101", b"20261231"), blob.replace(b"1.2.3", b"1.2.4"),
                     blob + b"VICECRY-BUILD-ID:bbbbbbbbbbbb-20260101000000;"):
             path.write_bytes(bad)
-            self.package(*args[:-1], hashlib.sha256(bad).hexdigest(), success=False)
+            self.package(args=[*args[:-1], hashlib.sha256(bad).hexdigest()], success=False)
         path.write_bytes(blob)
-        self.package(*args[:-1], "0" * 64, success=False)
-        self.package(*args[:2], success=False)
-        self.package(*args[2:], success=False)
-        self.package(*args, "--commit", "a" * 12 + "b" * 28, success=False)
+        self.package(args=[*args[:-1], "0" * 64], success=False)
+        self.package("--commit", "a" * 12 + "b" * 28, success=False)
         (self.portable / "vicecry.exe").write_bytes(b"stale")
-        self.package(*args, success=False)
+        self.package(success=False)
         path.unlink()
-        self.package(*args, success=False)
+        self.package(success=False)
         self.assertEqual(self.output.read_bytes(), b"previous")
 
     @unittest.skipUnless(sys.platform == "linux", "requires Unix filesystem links")
     def test_native_link_is_rejected(self):
-        args = self.candidate()
         other = self.base / "other"
-        args[1].rename(other)
-        args[1].symlink_to(other)
-        self.package(*args, success=False)
+        self.launcher.rename(other)
+        self.launcher.symlink_to(other)
+        self.package(success=False)
         self.assertFalse(self.output.exists())
 
     def test_promoted_sidecars_ship_with_their_shader(self):
@@ -125,7 +128,7 @@ class PackageTests(unittest.TestCase):
     def test_payload_and_modes(self):
         for name in (
             "vicecry-launcher.exe", "launcher-config.json", "d3dcompiler_47.dll",
-            "linux/launcher.py", "linux/build.sh", "licenses/unrelated.txt",
+            "linux/unrelated.py", "linux/build.sh", "licenses/unrelated.txt",
             "shader-replace/nvidia-od/bbbbbbbbbbbbbbbb.compute.dxil",
             "shader-replace/old.pdb", "cache/compiled.dxil", "data/save",
         ):
@@ -137,7 +140,7 @@ class PackageTests(unittest.TestCase):
             regular = [member.name for member in archive if member.isfile()]
             self.assertCountEqual(
                 regular,
-                ["vicecry/" + name for name in (*FILES, "linux/launcher.py", "vicecry-launcher")],
+                ["vicecry/" + name for name in (*FILES, "vicecry-launcher")],
             )
             for item in archive:
                 self.assertEqual((item.uid, item.gid, item.mtime), (0, 0, 0))
@@ -146,14 +149,14 @@ class PackageTests(unittest.TestCase):
                     continue
                 self.assertTrue(item.isfile())
                 name = item.name.removeprefix("vicecry/")
-                executable = name.endswith((".sh", ".py")) or name == "vicecry-launcher"
+                executable = name.endswith(".sh") or name == "vicecry-launcher"
                 self.assertEqual(item.mode, 0o755 if executable else 0o644)
                 content = archive.extractfile(item).read()
-                if executable:
+                if name.endswith(".sh"):
                     self.assertNotIn(b"\r", content)
-                if name == "linux/launcher.py":
-                    self.assertEqual(content, self.launcher.read_bytes().replace(b"\r\n", b"\n"))
-                elif not executable:
+                elif name == "vicecry-launcher":
+                    self.assertEqual(content, self.launcher.read_bytes())
+                else:
                     self.assertEqual(content, (self.portable / name).read_bytes())
 
     def test_deterministic(self):
@@ -167,7 +170,8 @@ class PackageTests(unittest.TestCase):
 
     def test_incomplete_input_preserves_previous_release(self):
         self.output.write_bytes(b"previous")
-        for path in (self.portable / SHADERS[1], self.portable / "vicecry.exe", self.launcher):
+        for path in (self.portable / SHADERS[1], self.portable / "licenses/Archivo-OFL.txt",
+                     self.portable / "vicecry.exe", self.launcher):
             with self.subTest(path=path):
                 data = path.read_bytes()
                 path.unlink()
@@ -194,20 +198,3 @@ class PackageTests(unittest.TestCase):
                 self.assertFalse(self.output.exists())
                 src.unlink()
                 outside.rename(src)
-
-    @unittest.skipUnless(sys.platform == "linux", "exercises the Linux entry point")
-    def test_entry_runs_from_a_different_working_directory(self):
-        self.package()
-        with tarfile.open(self.output) as archive:
-            for name in ("vicecry/vicecry-launcher", "vicecry/linux/launcher.py"):
-                item = archive.getmember(name)
-                file = self.base / name
-                file.parent.mkdir(exist_ok=True, parents=True)
-                file.write_bytes(archive.extractfile(item).read())
-                file.chmod(item.mode)
-        value = "spaces & $variables *"
-        result = subprocess.run(
-            [self.base / "vicecry/vicecry-launcher", value],
-            capture_output=True, text=True, cwd=self.portable, check=True,
-        )
-        self.assertEqual(result.stdout, value + "\n")

@@ -10,12 +10,12 @@ pub(super) enum StartupError {
 }
 
 pub(super) fn d3d12_startup_error(line: &str) -> Option<StartupError> {
-    if line == "Error: VICECRY requires Direct3D 12 enhanced barriers (0x887A0004)." {
+    if line == "Error: ViceCry requires Direct3D 12 enhanced barriers (0x887A0004)." {
         return Some(StartupError::EnhancedBarriers);
     }
     // The HRESULT alone does not identify a missing capability.
     let hex = line
-        .strip_prefix("Error: VICECRY could not initialize Direct3D 12 (0x")?
+        .strip_prefix("Error: ViceCry could not initialize Direct3D 12 (0x")?
         .strip_suffix(").")?;
     if hex.len() != 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -117,6 +117,7 @@ impl Diagnostics {
     pub(super) fn observe(&mut self, kind: Kind, line: &Line, lower: &str) {
         if kind == Kind::Shaders {
             self.preparation.observe(line);
+            self.preparation.console_rejected |= rejected_console(lower);
         }
         // Faults and terminal errors only come from stderr. A delayed stdout
         // line must never replace them or hide a matching crash-file record.

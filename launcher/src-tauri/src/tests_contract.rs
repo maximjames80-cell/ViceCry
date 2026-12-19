@@ -68,7 +68,9 @@ pub(crate) fn isolated(setup: impl FnOnce(&mut Command, &Path), check: impl FnOn
 #[test]
 #[cfg(windows)]
 fn empty_config_has_the_windows_wire_defaults() {
-    let defaults = json!({
+    let defaults: serde_json::Value = serde_json::from_str(
+        r#"{
+        "activeProfile": "Default", "profiles": {},
         "language": "auto",
         "rememberWindowState": true,
         "theme": {"preset": "ember", "colors": {}},
@@ -81,16 +83,18 @@ fn empty_config_has_the_windows_wire_defaults() {
             "streamBudget": null, "cardBudget": null, "keptMipsMb": null,
             "ultimateEdition": false, "viceCityPack": false,
             "dlssPreset": "default", "dlssInt8": "off", "rt": "hardware", "mipBias": null,
-            "subrenderWorkers": 8, "lazyPipelines": false, "prepareMode": "full",
-            "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true,
+            "subrenderWorkers": 0, "lazyPipelines": false, "prepareMode": "full",
+            "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true, "autoRuntimes": true,
             "gameLanguage": "auto", "ultrawide": false, "disableNativeMods": false,
             "allowTearing": true, "vsync": false, "asyncCompute": true,
-            "weatherFix": false, "gpuCrashDiagnostics": false,
+            "weatherFix": false, "rainFix": false, "gpuCrashDiagnostics": false,
             "dsInput": "auto", "dsTriggers": true, "dsTriggerStrength": "strong",
             "dsLightbar": "dynamic", "dsHaptics": true, "dstorageCacheGb": null,
             "useMfgUnlocker": true, "mfgUnlocker": ""
         }
-    });
+    }"#,
+    )
+    .unwrap();
     assert_eq!(to_value(Config::default()).unwrap(), defaults);
     assert_eq!(
         to_value(serde_json::from_str::<Config>("{}").unwrap()).unwrap(),
@@ -201,10 +205,11 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
     let file = root.join("launcher-config.json");
     let old = root.join("old");
     fs::create_dir(&old).unwrap();
-    fs::write(old.join("vicecry.exe"), "").unwrap();
-    fs::write(root.join("vicecry.exe"), "").unwrap();
+    let stamp = format!("MZ\0VICECRY-BUILD-ID:{};", env!("VICECRY_BUILD_ID"));
+    fs::write(old.join("vicecry.exe"), &stamp).unwrap();
+    fs::write(root.join("vicecry.exe"), &stamp).unwrap();
     let mut paths = Paths {
-        vicecry_exe: old.join("VICECRY.EXE"),
+        vicecry_exe: old.join("ViceCry.EXE"),
         ..Paths::default()
     };
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
@@ -214,7 +219,7 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
     assert!(config::migrate_core_exe(&mut paths, Some(root)));
     assert_eq!(paths.vicecry_exe, root.join("vicecry.exe"));
 
-    for (workers, clamped) in [(1, 5), (99, 8)] {
+    for (workers, clamped) in [(0, 0), (1, 5), (5, 5), (6, 6), (7, 7), (8, 8), (99, 8)] {
         fs::write(
             &file,
             json!({
@@ -233,9 +238,40 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
         assert_eq!(loaded.launch.console, "series-x");
         assert_eq!(loaded.launch.ds_input, config::PlayStationInput::Native);
         assert_eq!(loaded.launch.subrender_workers, clamped);
+        loaded.validate().unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved, to_value(loaded).unwrap());
     }
+}
+
+#[test]
+fn launcher_palettes_and_legacy_colors_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    for preset in [
+        "ember", "obsidian", "paper", "vice", "ocean", "leonida", "zinc", "chalk",
+    ] {
+        config.theme.preset = preset.into();
+        config.save(dir.path()).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().theme, config.theme);
+    }
+
+    // Ink was saved as Obsidian with explicit token overrides.
+    config.theme = serde_json::from_value(json!({
+        "preset": "obsidian",
+        "colors": {
+            "bg": "#000000", "bg-elevated": "#080808", "surface": "#111111",
+            "surface-hover": "#1d1d1d", "border": "#2c2c2c", "border-strong": "#686868",
+            "fg": "#ffffff", "fg-muted": "#c2c2c2", "fg-subtle": "#808080",
+            "accent": "#ffffff", "accent-fg": "#000000", "ok": "#ffffff",
+            "warn": "#b8b8b8", "danger": "#ffffff"
+        }
+    }))
+    .unwrap();
+    config.save(dir.path()).unwrap();
+    assert_eq!(Config::load(dir.path()).unwrap().theme, config.theme);
+    config.theme.preset = "unknown".into();
+    assert!(config.validate().is_err());
 }
 
 #[test]

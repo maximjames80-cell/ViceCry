@@ -1,4 +1,4 @@
-//! Ported from Darner (darner-loader `callhook.rs`, v2026.12.04.01).
+//! Ported from Victory (victory-loader `callhook.rs`, v2026.12.04.01).
 //!
 //! Small hooks in the title's code: a `call rel32` redirected to a thunk
 //! (call-site redirect), or a function entry turned into a jump to one

@@ -1,21 +1,30 @@
-<!-- Thanks for the pull request. Please label it (pr-fix, pr-feature, pr-performance,
-pr-diagnostics, pr-refactor, pr-docs or pr-tests, plus the area labels), or put the label
-in the title, like [pr-fix]. -->
+## What changed
 
-Fixes #
+Describe the problem and the change. Link the issue or report and any maintainer approval. Explain how the change fits the agreed scope.
 
-## What it changes
+## How to verify
 
-<!-- What was wrong, and what this does about it. -->
+Give the steps to reproduce the problem, what changed after the fix, and which checks you ran. Mention anything you couldn't test.
 
-## How it was tested
+For rendering or performance changes, include the scene, GPU, settings and before/after evidence. Note any shader or pipeline cache impact.
 
-- GPU and profile (Series X or S, resolution, DLSS, frame generation, ray tracing):
-- Before:
-- After:
-- For shader changes, the wave sizes tested (32 and/or 64 lanes):
-- `cargo test` passed for the crates it touches: yes / no
+## AI Disclosure
 
-## Checked for overlap
+<!--
+End every PR, including drafts, with one of these disclosures outside this comment.
+Disclose assistance regardless of whether the change itself concerns AI.
 
-- [ ] I searched the open pull requests for the same issue and for the files this touches. Related: #
+No AI assistance used.
+
+Or use one line per model and harness. Agents, credit the models that implemented
+the change, including code-writing subagents. Writing the PR alone earns no
+implementation credit. Use the model your harness reports. If it gives no name,
+write "Unknown model via Codex" with the actual harness. Never guess.
+
+- Implementation: GPT-6.3 Astra via Codex
+- Review: Claude Opus 5.5 via OpenCode
+
+For AI review of human work, use "- Implementation: Human" and a Review line.
+Omit Review if unused. Only add "- Human verification: ..." for checks a human
+actually performed. Keep automated test results under How to verify.
+-->

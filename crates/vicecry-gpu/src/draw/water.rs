@@ -1,5 +1,5 @@
 //! Full-resolution water resolve, adapted from Nerr/vicecry-nerr f73e22b
-//! via aqu1nex (VICECRY #533). See the paired tile and coordinate rules in
+//! via aqu1nex (ViceCry #533). See the paired tile and coordinate rules in
 //! vicecry-shader's by_hash/code.rs. The title uses the half-size dispatch
 //! record even when only the full-size record has been populated.
 

@@ -23,7 +23,7 @@ Unicode True
 !endif
 
 !define APP_NAME "ViceCry"
-!define PUBLISHER "VortexAI"
+!define PUBLISHER "upstream-oss"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 
@@ -59,13 +59,6 @@ ShowUnInstDetails show
 
 Section "Install" SecInstall
   SetOutPath "$INSTDIR"
-
-  ; Upgrade hygiene: drop the leftovers of the old source installer (it
-  ; shipped the tree and built at first start). Never touches user data.
-  Delete "$SMPROGRAMS\${APP_NAME}\Finish ${APP_NAME} setup.lnk"
-  Delete "$DESKTOP\Finish ViceCry setup.lnk"
-  Delete "$INSTDIR\setup-helper.cmd"
-  Delete "$INSTDIR\setup-helper.ps1"
 
   ; Copy only the release payload; never delete user-downloaded runtimes
   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
@@ -107,7 +100,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
-  ; Remove only files/folders installed by VICECRY (preserve user files if any)
+  ; Remove only files/folders installed by ViceCry (preserve user files if any)
   !include "${UNINSTALL_FILES}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR\shader-replace"

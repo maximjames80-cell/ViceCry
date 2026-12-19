@@ -33,7 +33,7 @@ if matches_hash "$compiler" "$compiler_sha"; then
     echo 'The verified shader compiler is already present.'
     exit 0
 fi
-[[ ! -e $compiler && ! -L $compiler ]] || die "Refusing to replace $compiler. Use a clean VICECRY folder."
+[[ ! -e $compiler && ! -L $compiler ]] || die "Refusing to replace $compiler. Use a clean ViceCry folder."
 for tool in curl cabextract sha256sum; do
     command -v "$tool" >/dev/null || die "Install $tool to set up the Microsoft shader compiler."
 done

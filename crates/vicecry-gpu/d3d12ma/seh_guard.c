@@ -6,16 +6,16 @@
 #include <d3d12.h>
 #include <stdint.h>
 
-typedef struct ViceCryCompilerFault {
+typedef struct VicecryCompilerFault {
     uintptr_t instruction;
     uintptr_t module_base;
     uintptr_t read_address;
-} ViceCryCompilerFault;
+} VicecryCompilerFault;
 
 // Also exercised with synthetic records by Rust tests. Only the known
 // amdxc64 near-null read (e.g. 0x8) qualifies. Leave writes, execution,
 // noncontinuable exceptions and faults in application code to Windows.
-int vicecry_compiler_filter(const EXCEPTION_RECORD *record, HMODULE compiler, ViceCryCompilerFault *fault) {
+int vicecry_compiler_filter(const EXCEPTION_RECORD *record, HMODULE compiler, VicecryCompilerFault *fault) {
     MEMORY_BASIC_INFORMATION region;
     if (!compiler || !record || record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
         record->ExceptionFlags != 0 || record->NumberParameters < 2 ||
@@ -32,7 +32,7 @@ int vicecry_compiler_filter(const EXCEPTION_RECORD *record, HMODULE compiler, Vi
 
 // Resolve the DLL only on a fault. The driver may load it lazily inside
 // the first creation. Do not load a DLL or change its reference count.
-static int filter(EXCEPTION_POINTERS *ep, ViceCryCompilerFault *fault) {
+static int filter(EXCEPTION_POINTERS *ep, VicecryCompilerFault *fault) {
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
         return EXCEPTION_CONTINUE_SEARCH;
     return vicecry_compiler_filter(ep->ExceptionRecord, GetModuleHandleW(L"amdxc64.dll"), fault);
@@ -42,7 +42,7 @@ static int filter(EXCEPTION_POINTERS *ep, ViceCryCompilerFault *fault) {
 // stay in the caller. A fault may leave a partially initialized output.
 #define GUARDED_CREATE(name, device_type, desc_type, method)                     \
     HRESULT name(device_type *device, const desc_type *desc, REFIID iid,        \
-                 void **out, ViceCryCompilerFault *fault) {                        \
+                 void **out, VicecryCompilerFault *fault) {                        \
         __try {                                                                \
             return method(device, desc, iid, out);                             \
         } __except (filter(GetExceptionInformation(), fault)) {               \

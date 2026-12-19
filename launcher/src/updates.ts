@@ -22,7 +22,7 @@ function dismissUpdate(): void {
 }
 
 function updateBusy(): boolean {
-  return isBusyProcess() || state.runtimeBusy || state.modsBusy || !!state.setupBusy || state.updateInstalling
+  return state.editingProfile || isBusyProcess() || state.runtimeBusy || state.modsBusy || !!state.setupBusy || state.updateInstalling
 }
 
 function releaseSummary(info: UpdateInfo): string {
@@ -33,8 +33,8 @@ function releaseSummary(info: UpdateInfo): string {
 
 function updateMenu(): string {
   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
-      aria-label="${tx('VICECRY version')}"></button>
-    <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('VICECRY update')}">
+      aria-label="${tx('ViceCry version')}"></button>
+    <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('ViceCry update')}">
       <p>${tx('Installed v{0}', state.boot.appVersion)}</p>
       ${state.boot.platform?.updateMode === 'manual' ? `
       <p>${tx('Download {0} and extract it into a new folder.', state.boot.platform.archive)}</p>
@@ -46,9 +46,23 @@ function updateMenu(): string {
     </div>`
 }
 
+export function positionUpdateMenu(): void {
+  const menu = el('update-menu')
+  const trigger = el('rail-update-btn')
+  if (!menu?.matches(':popover-open') || !trigger) return
+  const anchor = trigger.getBoundingClientRect()
+  const { width, height } = menu.getBoundingClientRect()
+  const margin = 12
+  const gap = 6
+  const left = document.documentElement.dir === 'rtl' ? anchor.right - width : anchor.left
+  const above = anchor.top - height - gap
+  const below = anchor.bottom + gap
+  const top = above >= margin || anchor.top > window.innerHeight - anchor.bottom ? above : below
+  menu.style.left = Math.max(margin, Math.min(left, window.innerWidth - width - margin)) + 'px'
+  menu.style.top = Math.max(margin, Math.min(top, window.innerHeight - height - margin)) + 'px'
+}
+
 function drawUpdateUi(): void {
-  // Every progress event refreshes the watchdog's installer liveness anchor.
-  if (state.updateProgress) state.updateProgressAt = Date.now()
   const close = document.querySelector<HTMLButtonElement>('[data-action="win-close"]')
   if (close) close.disabled = updateLocksClose()
   const info = state.updateInfo
@@ -57,12 +71,11 @@ function drawUpdateUi(): void {
   const rail = el<HTMLButtonElement>('rail-update-btn')
   if (rail) {
     rail.disabled = state.updateInstalling
-    rail.classList.toggle('has-update', !!available)
+    rail.classList.toggle('has-update', !!available && !state.updateInstalling)
     const label = state.updateInstalling ? t('Updating…') : state.updateChecking ? t('Checking…')
-      : available ? t('Update v{0}', available.latestVersion) : t('Updates')
-    rail.innerHTML = `<bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi><span class="rail-update-label">${esc(label)}</span>
-      ${available ? `<span class="compact-update">${icons.download}<bdi dir="ltr">v${esc(available.latestVersion)}</bdi></span>` : ''}`
-    rail.title = `VICECRY v${version} · ${available ? t('Update v{0}', available.latestVersion) : label}`
+      : available ? t('Update v{0}', available.latestVersion) : state.boot.platform?.updateMode === 'manual' ? t('Updates') : t('Check for updates')
+    rail.innerHTML = `<bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi><span class="rail-update-label">${esc(label)}</span>`
+    rail.title = `ViceCry v${version} · ${label}`
     rail.setAttribute('aria-label', rail.title)
   }
   const review = el<HTMLButtonElement>('menu-update')
@@ -91,7 +104,7 @@ function drawUpdateUi(): void {
       <div class="update-banner-head">
         ${icons.download}
         <div class="update-banner-copy">
-          <strong>${tx('VICECRY {0} is available', available.latestVersion)}</strong>
+          <strong>${tx('ViceCry {0} is available', available.latestVersion)}</strong>
           <small>${esc(releaseSummary(available))}</small>
         </div>
         <div class="update-banner-actions">
@@ -116,7 +129,6 @@ function drawInstallProgress(banner: HTMLElement): void {
         : ''
   banner.innerHTML = `
     <div class="update-banner-head">
-      <span class="vc-spinner" aria-hidden="true"></span>
       <div class="update-banner-copy">
         <strong>${esc(msg)}</strong>
         ${detail ? `<small>${esc(detail)}</small>` : ''}
@@ -149,7 +161,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       try { state.dismissedVersion = localStorage.getItem(laterKey) ?? '' } catch { /* session only */ }
     }
     if (manual) showCheckResult(info.updateAvailable
-      ? t('VICECRY {0} is available', info.latestVersion)
+      ? t('ViceCry {0} is available', info.latestVersion)
       : t("You're up to date"))
   } catch (error) {
     if (manual) showCheckResult(backendText(String(error)), true)
@@ -172,9 +184,9 @@ function showUpdate(): void {
   dialog.setAttribute('aria-labelledby', 'version-title')
   const size = info.assetSize ? ` · ${formatBytes(info.assetSize)}` : ''
   dialog.innerHTML = `
-    <h2 id="version-title">${tx('VICECRY {0} is available', info.latestVersion)}${esc(size)}</h2>
+    <h2 id="version-title">${tx('ViceCry {0} is available', info.latestVersion)}${esc(size)}</h2>
     <p>${tx('Installed v{0}', info.currentVersion)}</p>
-    <p>${tx('VICECRY will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'GitHub')}</p>
+    <p>${tx('ViceCry will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'GitHub')}</p>
     <div class="release-notes" tabindex="0" dir="auto">${esc(info.notes.trim() || info.releaseName)}</div>
     <p>${tx('Your settings, saves and shader cache are kept.')}</p>
     <div class="version-actions">
@@ -264,8 +276,8 @@ async function showPreviousVersions(): Promise<void> {
     next.onclick = () => {
       const version = picker.value
       if (!versions.some(v => v.latestVersion === version)) return
-      title.textContent = t('Install VICECRY v{0}?', version)
-      status.textContent = t('This replaces VICECRY and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
+      title.textContent = t('Install ViceCry v{0}?', version)
+      status.textContent = t('This replaces ViceCry and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
       picker.parentElement!.hidden = true
       next.textContent = t('Install and restart')
       cancel.focus()
@@ -284,12 +296,12 @@ async function showPreviousVersions(): Promise<void> {
 async function installUpdate(version?: string): Promise<void> {
   if (state.boot?.platform?.updateMode === 'manual') return
   if (state.updateInstalling) return
-  if (state.modsBusy || state.setupBusy) {
+  if (state.editingProfile || state.modsBusy || state.setupBusy) {
     setNotice(t('Wait for the current task to finish before updating.'), true)
     return
   }
   if (isBusyProcess()) {
-    setNotice(t('Stop VICECRY before installing an update.'), true)
+    setNotice(t('Stop ViceCry before installing an update.'), true)
     return
   }
   if (state.runtimeBusy) {
@@ -300,6 +312,7 @@ async function installUpdate(version?: string): Promise<void> {
   state.updateProgress = { stage: 'checking', message: 'Starting update…', bytes: 0, total: null }
   views.updateChrome()
   try {
+    if (state.runtimeAuto?.active) await state.runtimeAuto.stop()
     await flushPendingWrites()
     await invoke<UpdateInfo>('install_update', { vicecryExe: state.config.paths.vicecryExe, version: version ?? null })
   } catch (error) {
@@ -307,18 +320,8 @@ async function installUpdate(version?: string): Promise<void> {
     state.updateProgress = undefined
     setNotice(error, true)
     views.updateChrome()
+    state.runtimeAuto?.settled()
   }
 }
 
-// Watchdog escape hatch: if the installer stops reporting progress entirely
-// (a stalled network is retried by the backend; this covers the rest), the
-// edit lock would otherwise keep every button dead until a restart.
-function forceUnlockUpdate(): void {
-  if (!state.updateInstalling) return
-  setUpdateEditingLocked(false)
-  state.updateProgress = undefined
-  drawUpdateUi()
-  views.updateChrome()
-}
-
-export { checkForUpdates, dismissUpdate, drawUpdateUi, forceUnlockUpdate, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu }
+export { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu }

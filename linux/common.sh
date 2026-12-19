@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by run.sh and setup.sh. Adapted from XiRIseven's #204 and LarpCity.
+# Shared by run.sh and setup.sh. Adapted from XiRIseven's #204 and the upstream fork.
 # shellcheck shell=bash
 
 die() { printf 'VICECRY: %s\n' "$*" >&2; exit 1; }

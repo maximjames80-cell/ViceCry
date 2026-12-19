@@ -1,5 +1,5 @@
 /* ============================================================================
- * VICECRY Launcher — Minimal Monochrome Design System
+ * ViceCry Launcher — Minimal Monochrome Design System
  * Swiss editorial typography · 1px hairlines · tabular numerals · zero clutter
  * ============================================================================ */
 
@@ -920,72 +920,6 @@ html[dir="rtl"] .console-empty {
   color: var(--fg-muted);
 }
 
-/* VRAM Budget: preset select and slider over one value, stacked in the
- * row's wide control cell. The scale captions sit under the slider, the
- * readout rides beside it, and the Auto state reads in the muted ink. */
-.vram-control {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: min(320px, 100%);
-}
-
-.vram-control .vram-presets {
-  width: 100%;
-}
-
-.vram-control .vram-presets .select-native {
-  width: 100%;
-}
-
-.vram-slider-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.vram-slider-row .vram-slider {
-  height: 28px;
-}
-
-.vram-readout {
-  min-width: 88px;
-  text-align: end;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--accent);
-  white-space: nowrap;
-}
-
-.vram-readout.is-auto {
-  color: var(--fg-muted);
-}
-
-.vram-scale {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--fg-subtle);
-  line-height: 1.3;
-}
-
-/* Rows whose control is taller than one line (the VRAM Budget) read best
- * with the label and its description at the control's top, not mid-height. */
-.setting-row:has(.vram-control) {
-  align-items: start;
-}
-
-/* Long explanations keep a readable measure instead of spanning the window. */
-.setting-info .setting-desc {
-  max-width: 68ch;
-}
-
-.runtime-detail {
-  max-width: 72ch;
-}
-
 /* Monochrome Progress Bar */
 .progress-track {
   width: 100%;
@@ -1423,7 +1357,7 @@ html[dir="rtl"] .console-empty {
   flex-wrap: wrap;
 }
 
-/* Built-in MFG-Unlocker Inline Status Bar */
+/* Frame generation unlocker inline status bar */
 .mfg-inline-bar {
   display: flex;
   align-items: center;
@@ -1960,7 +1894,6 @@ html[dir="rtl"] .link-btn[data-jump-settings="graphics"] > svg {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
 }
 
 .runtimes-dir {
@@ -2567,15 +2500,6 @@ html[dir="rtl"] .link-btn[data-jump-settings="graphics"] > svg {
   }
 }
 
-/* User switch (Settings → Launcher): stop every launcher animation and
-   transition, independent of the operating system's motion preference. */
-html[data-animations='off'] *,
-html[data-animations='off'] *::before,
-html[data-animations='off'] *::after {
-  transition: none !important;
-  animation: none !important;
-}
-
 @media (prefers-reduced-motion: reduce) {
   /* A nonzero duration also transitions inherited visibility on the header,
      leaving Close hidden during the synchronous focus handoff. */
@@ -2592,53 +2516,8 @@ html[data-animations='off'] *::after {
 
 
 /* ============================================================================
- * Auto-Updater Banner & Rail Version Button
+ * Auto-Updater Banner
  * ============================================================================ */
-
-.rail-update-btn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: 11.5px;
-  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
-}
-
-.rail-update-btn:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background: var(--surface);
-  color: var(--fg);
-}
-
-.rail-update-btn:disabled {
-  opacity: 0.65;
-  cursor: default;
-}
-
-.rail-update-btn.has-update {
-  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.rail-update-ver {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  opacity: 0.85;
-}
-
-.rail-update-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 .update-banner {
   display: flex;

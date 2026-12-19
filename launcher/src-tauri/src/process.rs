@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -29,6 +29,7 @@ use crate::platform::LaunchContext;
 pub(crate) use environment::dry_check;
 #[cfg(windows)]
 pub(crate) use environment::is_managed_vicecry_env;
+pub(crate) use environment::LAUNCH_RT;
 use environment::*;
 mod evidence;
 use evidence::*;
@@ -36,6 +37,8 @@ mod output;
 pub(crate) use output::Output;
 use output::read_lines;
 mod plan;
+#[cfg(windows)]
+pub(crate) use plan::export_playtest_plan;
 use plan::*;
 mod preparation;
 use preparation::*;
@@ -98,35 +101,6 @@ pub struct Runner {
 pub(crate) use crate::platform::{command, ensure_nvprofile, run_nvprofile_elevated};
 #[cfg(all(test, windows))]
 use crate::platform::{nvprofile_probe, ps_single_quote};
-
-/// How long an elevated helper may wait for its UAC prompt before the
-/// launcher stops waiting (and returns an error) instead of holding the
-/// caller's promise open forever.
-pub(crate) const ELEVATION_WAIT: Duration = Duration::from_secs(120);
-/// How long a quick probe (driver query, registry helper) may run.
-pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(15);
-
-/// Runs a child to completion with a deadline. A child that misses it — an
-/// unanswered UAC prompt sitting behind the launcher window, a wedged driver
-/// probe — is killed so the command returns promptly and the frontend's busy
-/// flag is released instead of waiting on the user forever.
-pub(crate) fn run_bounded(mut child_command: Command, limit: Duration, what: &str) -> Result<ExitStatus> {
-    let deadline = Instant::now() + limit;
-    let mut child = child_command
-        .spawn()
-        .with_context(|| format!("Starting {what}"))?;
-    loop {
-        match child.try_wait()? {
-            Some(status) => return Ok(status),
-            None if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("{what} did not finish within {} seconds", limit.as_secs());
-            }
-        }
-    }
-}
 
 #[cfg(all(test, windows))]
 mod tests_contract;

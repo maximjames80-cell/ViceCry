@@ -1,8 +1,24 @@
 use super::*;
 
+const MAX_LAUNCHER_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+fn open_launcher_log(logs: &Path) -> std::io::Result<File> {
+    fs::create_dir_all(logs)?;
+    let path = logs.join("launcher.log");
+    if path
+        .metadata()
+        .is_ok_and(|meta| meta.len() > MAX_LAUNCHER_LOG_BYTES)
+    {
+        // Rename replaces the previous backup. If a reader blocks rotation,
+        // keep appending to the existing log without losing either file.
+        let _ = fs::rename(&path, logs.join("launcher.log.1"));
+    }
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
 /// Warns in Logs before Play / Prepare Shaders when foreign
-/// files (such as Victory/ReVictory or LarpCity shader packs) are mixed into
-/// VICECRY's `shader-replace/` folder.
+/// files (such as Victory/ReVictory or UpstreamCity shader packs) are mixed into
+/// ViceCry's `shader-replace/` folder.
 pub(super) fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     let Some(dir) = crate::pcsetup::resolve_shader_replace_dir(config, root) else {
         return;
@@ -17,7 +33,7 @@ pub(super) fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Ou
         ""
     };
     output.note(format!(
-        "Warning: found {} foreign file(s) in shader-replace{marker} — foreign shader packs can cause missing pipelines or a black 3D world. Open System → Remove foreign shaders to clean it.",
+        "Warning: found {} foreign file(s) in shader-replace{marker}. Foreign shader packs can cause missing pipelines or a black 3D world. Open System → Health → Remove foreign shaders to clean it.",
         audit.foreign_files.len(),
     ));
 }
@@ -111,6 +127,7 @@ impl Runner {
         config: Config,
         kind: Kind,
         changes: Values,
+        quick_play: bool,
     ) -> Result<()> {
         let operation = self.reserve(kind)?;
         config.validate()?;
@@ -120,7 +137,8 @@ impl Runner {
         let root = runtime_dir(&config.paths.vicecry_exe)?;
         let launcher = crate::shortcut::launcher_path(&app)?;
         let installation = crate::instance::lock_runner(&app, &root, &launcher)?;
-        let vendor = crate::hardware::detect().vendor_id;
+        let hardware = crate::hardware::detect();
+        let vendor = hardware.vendor_id;
         let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
         self.check_cancelled()?;
         let first = planned(&ctx, &config, &root, kind, false)?;
@@ -129,12 +147,7 @@ impl Runner {
             let changes = ctx.settings_changes(&config, changes);
             settings::save(&config.paths.data_dir, &changes)?;
         }
-        let logs = base.join("logs");
-        fs::create_dir_all(&logs)?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(logs.join("launcher.log"))?;
+        let log = open_launcher_log(&base.join("logs"))?;
         let mut output = Output {
             installation,
             app,
@@ -150,27 +163,21 @@ impl Runner {
                 kind.label(),
                 config.paths.vicecry_exe.display()
             ));
-            let result = runner.run(&ctx, first, &config, &root, nvidia, &mut output);
-            if kind == Kind::Play {
-                let mut tuning_notes = Vec::new();
-                crate::pctuning::on_game_end(&config, &mut tuning_notes);
-                for note in tuning_notes {
-                    output.note(note);
-                }
+            if quick_play
+                && let Some(warning) = crate::quick_play::pairing_warning(&config.paths.vicecry_exe)
+            {
+                output.note(warning);
             }
+            for line in crate::diagnostics::startup_gpu_lines(&hardware) {
+                output.note(line);
+            }
+            let result = runner.run(&ctx, first, &config, &root, nvidia, &mut output);
             if kind == Kind::Play
                 && config.launch.auto_minimize
                 && let Some(window) = output.app.get_webview_window("main")
             {
-                // The runner thread must never drive window methods directly:
-                // with the game fullscreen and VRAM nearly full, a cross-thread
-                // window call can block on the busy UI thread and ghost the
-                // whole launcher ("Keine Rückmeldung"). Dispatch instead.
-                let focus = window.clone();
-                let _ = window.run_on_main_thread(move || {
-                    let _ = focus.unminimize();
-                    let _ = focus.set_focus();
-                });
+                let _ = window.unminimize();
+                let _ = window.set_focus();
             }
             let cancelled = runner.active.lock().unwrap().cancelled;
             // A signal delivery or wait error is a failure even after Stop.
@@ -281,21 +288,6 @@ impl Runner {
                 "TrueKeys files detected. Selected game-window mouse input for this launch (VICECRY_MOUSE_RAW_THREAD=0).",
             );
         }
-        if kind == Kind::Play {
-            // Above-normal priority for the play session: the laptop's CPU
-            // shares cores with streaming, shader translation and background
-            // programs. Above Normal keeps simulation threads ahead of
-            // everything idle without starving system threads the way Realtime
-            // or High can. The class dies with the process; nothing to restore.
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                first.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
-                output.note("Game process priority: above normal.");
-            }
-        }
         match kind {
             Kind::Play => {
                 let bindings = &config.paths.bindings;
@@ -305,20 +297,16 @@ impl Runner {
                         bindings.display()
                     ));
                 }
+                crate::pcsetup::repair_bundled_promoted_sidecars(config, root);
                 warn_foreign_shaders(config, root, output);
                 if nvidia {
                     ensure_nvprofile(&config.paths.vicecry_exe, root, output);
                 }
-                // PC Tuning applies the performance mode right before the
-                // game starts; on_game_end in the caller restores afterwards,
-                // whatever the exit looked like.
-                let mut tuning_notes = Vec::new();
-                crate::pctuning::on_game_start(config, &mut tuning_notes);
-                for note in tuning_notes {
-                    output.note(note);
-                }
             }
-            Kind::Shaders => warn_foreign_shaders(config, root, output),
+            Kind::Shaders => {
+                crate::pcsetup::repair_bundled_promoted_sidecars(config, root);
+                warn_foreign_shaders(config, root, output);
+            }
             Kind::Profile => {}
         };
         let report = self.execute(
@@ -356,17 +344,21 @@ impl Runner {
         report: &RunReport,
         mode: &str,
     ) -> Result<bool> {
-        let fallback = kind == Kind::Shaders
-            && !report.exit.success()
-            && report.unknown_prepare
-            && !self.active.lock().unwrap().cancelled;
-        if fallback {
-            ensure!(
-                mode != "balanced",
-                "Balanced requires a newer VICECRY core. Update or choose Fast or Full."
+        if kind != Kind::Shaders || report.exit.success() || self.active.lock().unwrap().cancelled {
+            return Ok(false);
+        }
+        if report.diagnostics.preparation.console_rejected {
+            anyhow::bail!(
+                "The selected vicecry.exe is from an older release that does not support --console. Choose the bundled vicecry.exe in Settings → Launcher → Folders → ViceCry core."
             );
         }
-        Ok(fallback)
+        if report.unknown_prepare {
+            ensure!(
+                mode != "balanced",
+                "Balanced requires a newer ViceCry core. Update or choose Fast or Full."
+            );
+        }
+        Ok(report.unknown_prepare)
     }
 
     fn execute(
@@ -400,12 +392,7 @@ impl Runner {
                 && minimize_window
                 && let Some(window) = output.app.get_webview_window("main")
             {
-                // Dispatched to the UI thread: never minimize from here while
-                // the game may already be grabbing the GPU.
-                let hide = window.clone();
-                let _ = window.run_on_main_thread(move || {
-                    let _ = hide.minimize();
-                });
+                let _ = window.minimize();
             }
         } else if output.status.kind == Kind::Profile {
             output.message("Applying NVIDIA shader profile");
@@ -450,12 +437,7 @@ impl Runner {
                     guest_started = true;
                     output.message("Game running");
                     if minimize_window && let Some(window) = output.app.get_webview_window("main") {
-                        let app = output.app.clone();
-                        let _ = window.run_on_main_thread(move || {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.minimize();
-                            }
-                        });
+                        let _ = window.minimize();
                     }
                 }
                 diagnostics.observe(output.status.kind, line, &lower);
@@ -515,6 +497,62 @@ impl Runner {
             diagnostics,
         })
     }
+}
+
+#[test]
+fn oversized_launcher_log_replaces_the_previous_backup_before_append() {
+    let temp = tempfile::tempdir().unwrap();
+    let logs = temp.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    File::create(logs.join("launcher.log"))
+        .unwrap()
+        .set_len(MAX_LAUNCHER_LOG_BYTES + 1)
+        .unwrap();
+    let backup = logs.join("launcher.log.1");
+    fs::write(&backup, b"previous backup").unwrap();
+    open_launcher_log(&logs)
+        .unwrap()
+        .write_all(b"new session")
+        .unwrap();
+    assert_eq!(
+        fs::metadata(backup).unwrap().len(),
+        MAX_LAUNCHER_LOG_BYTES + 1
+    );
+    assert_eq!(fs::read(logs.join("launcher.log")).unwrap(), b"new session");
+}
+
+#[test]
+fn launcher_log_at_or_below_the_limit_is_preserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let logs = temp.path();
+    for size in [1, MAX_LAUNCHER_LOG_BYTES] {
+        File::create(logs.join("launcher.log"))
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        open_launcher_log(logs).unwrap().write_all(b"!").unwrap();
+        assert_eq!(
+            fs::metadata(logs.join("launcher.log")).unwrap().len(),
+            size + 1
+        );
+        assert!(!logs.join("launcher.log.1").exists());
+    }
+}
+
+#[test]
+fn failed_rotation_still_appends_to_the_launcher_log() {
+    let temp = tempfile::tempdir().unwrap();
+    let logs = temp.path();
+    File::create(logs.join("launcher.log"))
+        .unwrap()
+        .set_len(MAX_LAUNCHER_LOG_BYTES + 1)
+        .unwrap();
+    fs::create_dir(logs.join("launcher.log.1")).unwrap();
+    open_launcher_log(logs).unwrap().write_all(b"!").unwrap();
+    assert_eq!(
+        fs::metadata(logs.join("launcher.log")).unwrap().len(),
+        MAX_LAUNCHER_LOG_BYTES + 2
+    );
 }
 
 #[test]

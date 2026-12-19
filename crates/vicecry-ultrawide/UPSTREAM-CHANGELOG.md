@@ -11,7 +11,7 @@
 - On the Xbox Series S profile, the pause map's 3D terrain was drawn far off-screen and its icons/cursor were shifted horizontally (#8). Series S renders its UI and pause map into a separate UI plane using a `(2/3840, -2/2160)` ortho projection that already spans the plane; the UI projection hook (`ui_cave`) now skips Series S, and `pause_map` maps the scaled UI size to `3840x2160` on Series S so both terrain and icons align across ultrawide resolutions.
 
 ### Added
-- Support for more forks: CNF (larp), PengVIn (`lobomfz/pengvin`) and Mandy (Leonida). CNF and PengVIn load the DLL through VI-DLL-Loader like the VIctory forks and are patched (128 patches) with no code change; CNF, Mandy, gamingwithhomie's larp fork and PengVIn's `fast` branch are checked in game at 3440x1440 (world, pause menu, map). On PengVIn the pause menu's highlight bar looks see-through until the menu has input focus; identical settings gave both looks, so it is not the mod. See the README table and install notes.
+- Support for more forks: CNF (vicecry), PengVIn (`lobomfz/pengvin`) and Mandy (Leonida). CNF and PengVIn load the DLL through VI-DLL-Loader like the VIctory forks and are patched (128 patches) with no code change; CNF, Mandy, gamingwithhomie's vicecry fork and PengVIn's `fast` branch are checked in game at 3440x1440 (world, pause menu, map). On PengVIn the pause menu's highlight bar looks see-through until the menu has input focus; identical settings gave both looks, so it is not the mod. See the README table and install notes.
 
 ## v0.1.7
 
@@ -24,7 +24,7 @@
 ## v0.1.6
 
 ### Fixed
-- On VIctory-NVIDIA forks (Darner and others) the mod crashed the game at startup (0xc0000005): the scan read game memory through raw pointers while the host reprotected pages on other threads. Memory is now read with `ReadProcessMemory`, which cannot fault, so a page that vanishes mid-scan just reads as unreadable.
+- On VIctory-NVIDIA forks (Victory and others) the mod crashed the game at startup (0xc0000005): the scan read game memory through raw pointers while the host reprotected pages on other threads. Memory is now read with `ReadProcessMemory`, which cannot fault, so a page that vanishes mid-scan just reads as unreadable.
 - Large driver DLLs no longer end the patcher: on NVIDIA systems the shader compiler (`nvgpucomp64.dll`) can be bigger than the game and was taken for an unknown build, after which nothing was patched (or worse, with `ignore_gamever = true`, the DLL got patched and the game did not start). Only game executables are accepted now: a known build, an `.xbld` section, or an `.exe` export name.
 - On forks that already rewrite the same game code (VIctory's `output_code`, grown pools, redirected screen rects), any byte mismatch made the mod patch nothing at all and the game stayed at 16:9. Already-patched states are accepted now: the existing bytes are replaced instead of refused, and a fork's grown back-buffer pool is kept, never shrunk.
 - The DXGI proxy no longer calls a missing export if the system `dxgi.dll` lacks one; it forwards `CreateDXGIFactoryInternal` and `DXGIDeclareAdapterRemovalSupport` too, returning `E_FAIL` when the real export is absent.

@@ -1,4 +1,4 @@
-//! Ported from Darner (tyr0nsur/Darner, crates/darner-game/src/prompts/font.rs, GPL-3.0-or-later).
+//! Ported from Victory (tyr0nsur/Victory, crates/victory-game/src/prompts/font.rs, GPL-3.0-or-later).
 
 //! Glyph outlines from the host's fonts, for the key caps' labels. It reads
 //! outlines through GDI and draws nothing.

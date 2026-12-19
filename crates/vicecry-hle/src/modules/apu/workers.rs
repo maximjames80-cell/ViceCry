@@ -6,6 +6,8 @@ use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::modules::placement;
+
 mod producer;
 pub(crate) use producer::timed_sleep;
 
@@ -25,26 +27,31 @@ pub(crate) enum Pool {
 }
 
 impl Pool {
-    fn count(self, logical: usize) -> usize {
+    fn count(self, config: &Config) -> usize {
         match self {
-            Self::Apu => (logical / 4).clamp(1, 4),
-            Self::Dsp => (logical / 8).clamp(1, 2),
+            // Keep four Opus workers on 8C/16T. Convolution needs a second
+            // queue only when there are at least sixteen physical cores.
+            Self::Apu => (config.logical / 4).clamp(1, 4),
+            Self::Dsp => (config.physical / 8).clamp(1, 2),
         }
     }
 }
 
 struct Config {
     logical: usize,
+    physical: usize,
     timing: bool,
 }
 
 impl Config {
-    fn parse(available: usize, cap: Option<&str>, timing: bool) -> Self {
+    fn parse(available: usize, physical: usize, cap: Option<&str>, timing: bool) -> Self {
         let cap = cap
             .and_then(|s| s.trim().parse::<usize>().ok())
-            .filter(|&n| n > 0);
+            .filter(|&n| n > 0)
+            .unwrap_or(usize::MAX);
         Self {
-            logical: available.min(cap.unwrap_or(available)),
+            logical: available.min(cap),
+            physical: physical.min(cap),
             timing,
         }
     }
@@ -52,16 +59,17 @@ impl Config {
     fn get() -> &'static Self {
         static CONFIG: OnceLock<Config> = OnceLock::new();
         CONFIG.get_or_init(|| {
-            // Both pools default to one worker if the OS cannot report a count.
-            let available = std::thread::available_parallelism().map_or(4, |n| n.get());
+            let available = placement::effective_frame_threads();
+            let physical = placement::physical_fast_cores();
             let cap = std::env::var("VICECRY_AUDIO_LOGICAL_CAP").ok();
-            let config = Self::parse(available, cap.as_deref(), timing_enabled());
+            let config = Self::parse(available, physical, cap.as_deref(), timing_enabled());
             if config.timing || cap.is_some() {
                 tracing::info!(
                     available,
+                    physical,
                     logical = config.logical,
-                    apu = Pool::Apu.count(config.logical),
-                    dsp = Pool::Dsp.count(config.logical),
+                    apu = Pool::Apu.count(&config),
+                    dsp = Pool::Dsp.count(&config),
                     timing = config.timing,
                     "audio: worker pool sizing"
                 );
@@ -71,17 +79,20 @@ impl Config {
     }
 }
 
-type Queues<J> = Vec<Mutex<Sender<J>>>;
+// Sender is already multi-producer. APU holds its connection lock through
+// dispatch, and DSP has one submitter per stream. Only timed queues need
+// an outer lock to exclude producer contention from the measured interval.
+type Queues<J> = Vec<Sender<J>>;
 
 pub(crate) enum Workers<J> {
     Plain(Queues<J>),
-    Timed(Queues<(Instant, J)>),
+    Timed(Vec<Mutex<Sender<(Instant, J)>>>),
 }
 
 impl<J: Send + 'static> Workers<J> {
     pub(crate) fn new(pool: Pool, run: impl Fn(J) + Copy + Send + 'static) -> Self {
         let config = Config::get();
-        let count = pool.count(config.logical);
+        let count = pool.count(config);
         let name = match pool {
             Pool::Apu => "apu",
             Pool::Dsp => "dsp",
@@ -89,7 +100,7 @@ impl<J: Send + 'static> Workers<J> {
         if config.timing
             && let Some(tx) = reporter()
         {
-            return Self::Timed(spawn(name, count, |worker| {
+            let queues = spawn(name, count, |worker| {
                 let mut window = Window::default();
                 move |(sent, job)| {
                     let start = Instant::now();
@@ -98,7 +109,8 @@ impl<J: Send + 'static> Workers<J> {
                         let _ = tx.try_send(Report::Worker(name, worker, stats));
                     }
                 }
-            }));
+            });
+            return Self::Timed(queues.into_iter().map(Mutex::new).collect());
         }
         Self::Plain(spawn(name, count, |_| run))
     }
@@ -106,15 +118,10 @@ impl<J: Send + 'static> Workers<J> {
     /// A stream always maps to one FIFO. Timestamp after taking the sender
     /// lock so producer-side contention is not charged to the worker queue.
     pub(crate) fn send(&self, stream: usize, job: J) -> Result<(), J> {
-        fn sender<J>(queues: &Queues<J>, stream: usize) -> std::sync::MutexGuard<'_, Sender<J>> {
-            queues[stream % queues.len()]
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-        }
         match self {
-            Self::Plain(q) => sender(q, stream).send(job).map_err(|e| e.0),
+            Self::Plain(q) => q[stream % q.len()].send(job).map_err(|e| e.0),
             Self::Timed(q) => {
-                let queue = sender(q, stream);
+                let queue = q[stream % q.len()].lock().unwrap_or_else(|e| e.into_inner());
                 let sent = Instant::now();
                 queue.send((sent, job)).map_err(|e| e.0.1)?;
                 drop(queue);
@@ -130,9 +137,7 @@ where
     J: Send + 'static,
     F: FnMut(J) + Send + 'static,
 {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
-    };
+    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
     (0..count)
         .map(|i| {
             let (tx, rx) = channel();
@@ -140,23 +145,13 @@ where
             std::thread::Builder::new()
                 .name(format!("vicecry-{name}-{i}"))
                 .spawn(move || {
-                    crate::modules::placement::console_float_mode();
-                    // SAFETY: this thread's own pseudo handle.
-                    let raised =
-                        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
-                    if raised == 0 && Config::get().timing {
-                        tracing::warn!(
-                            pool = name,
-                            worker = i,
-                            "audio: could not raise worker priority"
-                        );
-                    }
+                    let _audio = placement::audio_thread(Some(THREAD_PRIORITY_HIGHEST), name, placement::audio_mmcss());
                     while let Ok(job) = rx.recv() {
                         run(job);
                     }
                 })
                 .expect("audio worker thread");
-            Mutex::new(tx)
+            tx
         })
         .collect()
 }
@@ -261,21 +256,25 @@ mod tests {
     #[test]
     fn pool_sizes_follow_host_unless_capped() {
         let sizes = |available, cap| {
-            let n = Config::parse(available, cap, false).logical;
-            (Pool::Apu.count(n), Pool::Dsp.count(n))
+            let config = Config::parse(available, available, cap, false);
+            (Pool::Apu.count(&config), Pool::Dsp.count(&config))
         };
         for (logical, expected) in [
             (1, (1, 1)),
             (7, (1, 1)),
             (8, (2, 1)),
+            (11, (2, 1)),
             (12, (3, 1)),
             (15, (3, 1)),
             (16, (4, 2)),
+            (18, (4, 2)),
+            (24, (4, 2)),
             (64, (4, 2)),
         ] {
             assert_eq!(sizes(logical, None), expected);
         }
         assert_eq!(sizes(16, Some(" 8 ")), (2, 1));
+        assert_eq!(sizes(24, Some("12")), (3, 1));
         assert_eq!(sizes(8, Some("16")), (2, 1));
         for invalid in ["", "0", "-1", "bad"] {
             assert_eq!(sizes(16, Some(invalid)), (4, 2));
@@ -283,11 +282,31 @@ mod tests {
     }
 
     #[test]
+    fn pool_sizing_respects_fast_logical_and_physical_cores() {
+        for (cores, smt, efficiency, cap, expected) in [
+            (6, false, 0, None, (1, 1)),
+            (8, false, 0, None, (2, 1)),
+            (6, true, 0, None, (3, 1)),
+            (6, false, 8, None, (1, 1)),
+            (8, true, 0, None, (4, 1)),
+            (6, true, 8, None, (3, 1)),
+            (16, true, 0, None, (4, 2)),
+            (8, true, 0, Some("4"), (1, 1)),
+            (16, true, 0, Some("8"), (2, 1)),
+            (16, true, 0, Some("16"), (4, 2)),
+        ] {
+            let (frame, physical) = placement::tests::frame_counts(cores, smt, efficiency);
+            let config = Config::parse(frame, physical, cap, false);
+            assert_eq!((Pool::Apu.count(&config), Pool::Dsp.count(&config)), expected);
+        }
+    }
+
+    #[test]
     fn timing_requires_explicit_opt_in_independent_of_cap() {
         for value in [None, Some("0"), Some(""), Some("bad")] {
-            assert!(!Config::parse(16, Some("8"), timing_flag(value)).timing);
+            assert!(!Config::parse(16, 8, Some("8"), timing_flag(value)).timing);
         }
-        let config = Config::parse(16, None, timing_flag(Some(" 1 ")));
+        let config = Config::parse(16, 8, None, timing_flag(Some(" 1 ")));
         assert!(config.timing);
         assert_eq!(config.logical, 16);
     }
@@ -329,7 +348,7 @@ mod tests {
     fn both_modes_route_by_stream_and_return_unsent_job_for_inline_execution() {
         let (a, first) = channel();
         let (b, second) = channel();
-        let plain = Workers::Plain(vec![Mutex::new(a), Mutex::new(b)]);
+        let plain = Workers::Plain(vec![a, b]);
         let (a, timed_first) = channel();
         let (b, timed_second) = channel();
         let timed = Workers::Timed(vec![Mutex::new(a), Mutex::new(b)]);

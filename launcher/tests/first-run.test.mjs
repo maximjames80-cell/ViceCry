@@ -18,7 +18,7 @@ function fixture() {
   const calls = []
   const elements = {}
   const state = {
-    boot: { firstRun: true }, config: { paths, rememberWindowState: true, animations: false }, tab: 'Play',
+    boot: { firstRun: true }, config: { paths, rememberWindowState: true }, tab: 'Play',
     runtimeBusy: false, modsBusy: false, updateInstalling: false, starting: false,
     firstRunPending: true, setupBusy: null, setupResults: {}, setupChecks: [{ title: 'Driver', status: 'bad' }],
     calls, buttons, elements, pathsReady, pathFields, icons: { check: '✓', setup: '', folder: '', shaders: '' },
@@ -26,6 +26,7 @@ function fixture() {
     saveSources: [{ label: 'Source <1>', dataDir: '/source', newest: 42, slots: 2 }],
     configQueue: Promise.resolve(), savingCount: 0, updateRevision: 0, structuredClone,
     t: (key, ...args) => key.replace(/\{(\d+)\}/g, (_, pos) => String(args[pos])),
+    smooth16Active: () => false, smallVramCard: () => false, applySmoothSixteenDefaults: async () => {},
     backendText: String, saveDate: String, shadersReady: () => false, el: id => elements[id], updateChrome() {}, renderPane() {},
     updateFactsBar() {}, refreshSettingsViewPreservingFocus() {}, refreshSettings() {},
     settingsQueue: Promise.resolve(), pendingSettingWrites: {}, settingsRequest: 0,
@@ -39,8 +40,6 @@ function fixture() {
       clearTimeout(timer) { if (state.timer === timer) state.timer = undefined },
     },
     invoke(cmd, args) { calls.push([cmd, args]) },
-    applyAnimationsPref() {},
-    getSoundPrefs: () => ({ enabled: false, volume: 0.6 }),
   }
   script.runInNewContext(state)
   state.click = (onboard, attrs = {}) => state.runFirstRunAction({ dataset: { onboard, ...attrs } }, state.pick, state.prepare)
@@ -52,7 +51,7 @@ test('first install keeps optional steps on Play without blocking it or requirin
   assert.equal(s.showFirstRun(), true)
   assert.equal(s.firstRunReady(), true)
   assert.equal(s.firstRunPlayHint(), 'Finish setup to play')
-  assert.equal(s.firstRunSubtitle(), 'VICECRY finds most things on its own.')
+  assert.equal(s.firstRunSubtitle(), 'ViceCry finds most things on its own.')
   const html = s.renderFirstRunSetup()
   assert.equal(html.match(/<li /g).length, 4)
   assert.equal(html.match(/aria-current="step"/g).length, 1)
@@ -304,10 +303,10 @@ test('shortcut actions wait for pending settings, prevent double clicks and repo
   flush.resolve()
   await creating
   assert.deepEqual(calls, ['create'])
-  assert.equal(s.toast.textContent, 'Shortcut "VICECRY" created on the desktop')
+  assert.equal(s.toast.textContent, 'Shortcut "ViceCry" created on the desktop')
   s.createDesktopShortcut = async () => 'updated'
   await s.editShortcut('create', () => {})
-  assert.equal(s.toast.textContent, 'Shortcut "VICECRY" updated on the desktop')
+  assert.equal(s.toast.textContent, 'Shortcut "ViceCry" updated on the desktop')
   for (const [result, expected] of [['removed', 'Desktop shortcut removed'], ['absent', 'No quick-play shortcut found']]) {
     s.removeDesktopShortcut = async () => result
     await s.editShortcut('remove', () => {})
@@ -317,31 +316,4 @@ test('shortcut actions wait for pending settings, prevent double clicks and repo
   await s.editShortcut('remove', () => {})
   assert.equal(s.notice.text, 'Permission denied')
   assert.ok(s.buttons.every(b => !b.disabled))
-})
-
-test('animations switch saves through the same queue and survives a failed write', async () => {
-  const s = fixture()
-  s.config.animations = true
-  const input = s.elements['launcher-animations'] = { checked: false }
-  const snapshots = []
-  s.invoke = async (cmd, { config }) => {
-    assert.equal(cmd, 'save_config')
-    snapshots.push(config.animations)
-    if (snapshots.length === 1) throw 'Read-only'
-  }
-  const first = s.setAnimationsPreference(input)
-  assert.equal(input.disabled, true)
-  await Promise.all([first, s.saveConfig()])
-  // The failed write must not leak its off value into the queued plain save.
-  assert.deepEqual(snapshots, [false, true])
-  assert.equal(s.notice.text, 'Read-only')
-  s.config.rememberWindowState = false
-  input.checked = false
-  await s.setAnimationsPreference(input)
-  assert.equal(s.config.animations, false)
-  assert.doesNotMatch(s.renderLauncherRows(), / checked/)
-  s.config.animations = true
-  assert.match(s.renderLauncherRows(), /data-row-key="animations"[\s\S]*? checked/)
-  s.config.animations = undefined
-  assert.match(s.renderLauncherRows(), /data-row-key="animations"[\s\S]*? checked/)
 })

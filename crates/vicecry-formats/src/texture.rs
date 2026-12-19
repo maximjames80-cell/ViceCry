@@ -501,12 +501,12 @@ impl Layout {
         let padded_depth = d.depth.next_multiple_of(block[2]);
         let slices = padded_depth / block[2];
         // Each thick slab repeats the whole chain (oVolkra, VICECRY #991,
-        // larpcity/larp#4123). Thin layouts have one depth slice per slab.
+        // upstream#4123). Thin layouts have one depth slice per slab.
         let slab_depth = u64::from(block[2]);
         let three_d = d.dimension == Dimension::Tex3d;
-        // Mip depths placed by a thick layout (thin ones store depth as
-        // slices).
-        let mip_depth = |i: u32| if thick { padded_dim(d.depth, i, 1) } else { 1 };
+        // Padded mip depths of a 3D texture (a thin one stores each depth
+        // slice as a slice, but its mips still span them).
+        let mip_depth = |i: u32| if three_d { padded_dim(d.depth, i, 1) } else { 1 };
         let depth_of = |i: u32| if three_d { dim(d.depth, i, 1) } else { 1 };
         let (width, height) = (|i| dim(d.width, i, d.block), |i| dim(d.height, i, d.block));
         let padded = |i| (padded_dim(d.width, i, d.block), padded_dim(d.height, i, d.block));
@@ -647,7 +647,7 @@ impl Layout {
                     depth_pitch: if thick {
                         mip_depth(i).next_multiple_of(BLOCK_256_3D[element_log2 as usize][2])
                     } else {
-                        1
+                        mip_depth(i)
                     },
                     offset: 0,
                     tail: Some(Tail {
@@ -927,7 +927,7 @@ impl Layout {
             }
         };
 
-        // Multi-threaded row-band detile for large (>= 16 MiB) mips (`larpcity/larp#3635`).
+        // Multi-threaded row-band detile for large (>= 16 MiB) mips (`upstream#3635`).
         const PARALLEL_MIN_BYTES: usize = 16 << 20;
         let units = depth as usize * tile_rows;
         let unit_at = |u: usize| (u / tile_rows) * depth_pitch + (u % tile_rows) * bh * row_pitch;
@@ -1989,7 +1989,7 @@ mod tests {
 
     #[test]
     fn thick_3d_full_chain_matches_gfx10_slab_addresses() {
-        // larpcity/larp#3845. Per 16-slice slab, addrlib places one 64 KiB
+        // upstream#3845. Per 16-slice slab, addrlib places one 64 KiB
         // tail block, one block of mip 1 and four blocks of mip 0.
         let tex = Texture::new(&texture(Dimension::Tex3d, [64, 64, 32], 0, 28)).unwrap();
         let layout = &tex.planes[0].layout;
@@ -2037,6 +2037,7 @@ mod tests {
             );
             let layout = Layout::new(&d).unwrap();
             assert_eq!(layout.slices, slabs);
+            assert_eq!(layout.mips[0].depth_pitch, slabs * 16);
             assert_eq!(layout.size, u64::from(slabs) * 0x60000);
             assert_eq!(layout.offset(0, 0, 0, depth), Err(Error::Invalid));
             let last = if depth == 8 { 0x20490 } else { 0x80000 };
@@ -2051,11 +2052,36 @@ mod tests {
 
     #[test]
     fn thick_3d_bc_blocks_match_gfx10_at_the_far_corner() {
-        // Altroo's compiled addrlib case on larpcity/larp#4123. Coordinates
+        // Altroo's compiled addrlib case on upstream#4123. Coordinates
         // are in 16-byte blocks, including the partial blocks at both edges.
         let d = desc(Dimension::Tex3d, [61, 53, 31], 6, 16, 4, Swizzle::SW_64KB_S);
         let layout = Layout::new(&d).unwrap();
         assert_eq!(layout.offset(0, 15, 13, 30).unwrap(), 0x3fee0);
+    }
+
+    #[test]
+    fn thin_3d_mips_report_their_padded_depth() {
+        // The XOR render and depth modes keep a 3D texture thin: one depth
+        // slice per slice. Adding mips must not shrink mip 0's padded depth
+        // (the texture computer reports it and sizes the mip from it).
+        for swizzle in [Swizzle::SW_64KB_R_X, Swizzle::SW_64KB_Z_X] {
+            let d = desc(Dimension::Tex3d, [256, 256, 17], 1, 4, 1, swizzle);
+            let single = Layout::new(&d).unwrap();
+            assert!(!single.thick);
+            assert_eq!(single.mips[0].depth_pitch, 17);
+            let chain = Layout::new(&Desc { mips: 7, ..d }).unwrap();
+            assert!((1..4).contains(&chain.first_tail_mip));
+            let array = Layout::new(&Desc { dimension: Dimension::Tex2d, mips: 7, ..d }).unwrap();
+            assert_eq!((chain.slice_size, chain.size), (array.slice_size, array.size));
+            assert!(array.mips.iter().all(|m| m.depth_pitch == 1));
+            for (i, m) in chain.mips.iter().enumerate() {
+                assert_eq!(m.depth_pitch, [17, 9, 5, 3, 2, 1, 1][i], "{swizzle:?} mip {i}");
+                // XOR pixel addresses need hardware data. Compare placement
+                // with an array whose slices have the same physical layout.
+                assert_eq!((m.offset, m.tail), (array.mips[i].offset, array.mips[i].tail));
+                assert_eq!(chain.split(m.depth - 1), (m.depth - 1, 0));
+            }
+        }
     }
 
     #[test]

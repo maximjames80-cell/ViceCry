@@ -9,16 +9,11 @@
 //! Feature 18 is reserved in the public NGX headers. The parameter names
 //! come from the community integrations and may change with the driver.
 //!
-//! The model is NVIDIA's `nvngx_dlssnr.dll`, which the layer neither ships
-//! nor downloads. NGX looks for it beside the program, then in each folder
-//! `crate::dlss` hands it (the model folder, `VICECRY_DLSS_PATH`, and any
-//! Reflex 2 latewarp folder); it is used only if every copy there has a
-//! valid Authenticode signature made with NVIDIA Corporation's certificate.
-//! A modified model (the builds that open it to cards NVIDIA does not offer
-//! it on) has none and is refused, as is one signed by anyone else; the
-//! layer does not get around the driver's own checks either. Whether the
-//! feature is made is the driver's answer: at the time of writing, GeForce
-//! RTX 50 cards only.
+//! Native Windows, GeForce RTX only. Every copy of nvngx_dlssnr.dll on
+//! NGX's search path must be Authenticode-signed by NVIDIA Corporation.
+//! Prefer the signed model when NGX reports support. The separate openNR
+//! backend accepts only the pinned build in dlss-nr-compat, outside NGX's
+//! folders (upstream#3157, @Git-Uzair, @morphberry, @clshortfuse).
 //!
 //! It runs at the title's present ([`present`], from `Host::present`), on
 //! the picture the title hands to the display, before frame generation
@@ -35,8 +30,7 @@
 //!
 //! - a pass of ours makes the "proxy" the model is shown: the picture as
 //!   8-bit, display-encoded colour at the model's working size ([`scale`]:
-//!   the whole size, or three quarters or half of each side, which leaves
-//!   the model about a half or a quarter of the pixels). An HDR10 picture is
+//!   100%, 75%, 50% or 25% of each side). An HDR10 picture is
 //!   brought to linear light relative to the paper white and pressed into
 //!   the proxy's range by one hue-keeping scalar;
 //! - the model is evaluated on the proxy;
@@ -59,19 +53,23 @@ mod timing;
 
 use crate::resource::HostTexture;
 use std::any::Any;
-use std::ffi::c_void;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::core::Interface;
 
-use crate::dlss::{Map, Ngx, Params, succeeded};
+use crate::dlss::{Map, succeeded};
 use crate::host::{Host, transition};
 
 /// `NVSDK_NGX_Feature_Reserved18` (`nvsdk_ngx_defs.h`): neural rendering.
@@ -94,7 +92,7 @@ const MAX_RATIO: f32 = 2.0;
 const GIVE_UP_AFTER: u32 = 8;
 
 // Only settings.ini drives these choices. No shader preparation inputs,
-// polling, additional runtime search path or environment overrides.
+// polling or global search path changes. The direct safety override is read once.
 // Zero is off, one is waiting for the runtime check. Values above one
 // identify a specific activation, so a late probe cannot undo an F10 edit.
 const PENDING: u64 = 1;
@@ -112,6 +110,151 @@ static FEATURES: AtomicU64 = AtomicU64::new(0);
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// #3123 (@0xNic11). The owner is held even while NR is off, including
+// after consuming an interrupted session. A second process cannot mistake
+// a live marker for a crash or disarm another process's marker.
+static RUN: OnceLock<Mutex<Run>> = OnceLock::new();
+static DIRECT_LEGACY: AtomicBool = AtomicBool::new(false);
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+struct Run {
+    _owner: File,
+    marker: PathBuf,
+    build: &'static str,
+    admitted: bool,
+    armed: bool,
+}
+
+fn ordinary(metadata: &fs::Metadata) -> io::Result<()> {
+    const REPARSE_POINT: u32 = 0x400;
+    if metadata.file_attributes() & REPARSE_POINT != 0 {
+        return Err(io::Error::other("redirected NR session path"));
+    }
+    Ok(())
+}
+
+impl Run {
+    fn acquire(marker: PathBuf, build: &'static str) -> io::Result<Self> {
+        const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let owner = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .custom_flags(OPEN_REPARSE_POINT)
+            .open(marker.with_extension("owner"))?;
+        ordinary(&owner.metadata()?)?;
+        Ok(Self {
+            _owner: owner,
+            marker,
+            build,
+            admitted: false,
+            armed: false,
+        })
+    }
+
+    // Never parse a stale marker. Even a zero-byte write is evidence.
+    fn start(&mut self) -> io::Result<bool> {
+        match fs::symlink_metadata(&self.marker) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.admitted = true;
+                Ok(true)
+            }
+            Err(e) => Err(e),
+            Ok(meta) => {
+                ordinary(&meta)?;
+                fs::remove_file(&self.marker)?;
+                Ok(false)
+            }
+        }
+    }
+
+    fn arm(&mut self, evidence: &str) -> io::Result<()> {
+        let build = self.build;
+        self.persist(|file| writeln!(file, "build={build:.128}\n{evidence:.512}"))
+    }
+
+    fn persist(&mut self, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+        if !self.admitted || self.armed {
+            return Err(io::Error::other("NR admission closed"));
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&self.marker)?;
+        // Keep a torn marker on failure. Never enter the backend before sync.
+        write(&mut file)?;
+        file.sync_all()?;
+        self.armed = true;
+        Ok(())
+    }
+
+    fn disarm(&mut self) -> io::Result<()> {
+        if self.armed {
+            ordinary(&fs::symlink_metadata(&self.marker)?)?;
+            fs::remove_file(&self.marker)?;
+            self.armed = false;
+        }
+        Ok(())
+    }
+
+    fn exit(&mut self, code: u32) -> io::Result<()> {
+        if code == 0 {
+            self.admitted = false;
+            self.disarm()?;
+        }
+        Ok(())
+    }
+}
+
+fn direct_override(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// Before settings are applied, including when the saved preference is off.
+pub fn begin_run(marker: PathBuf, build: &'static str) {
+    DIRECT_LEGACY.store(
+        direct_override(std::env::var("VICECRY_NR_DIRECT_LEGACY").ok().as_deref()),
+        Relaxed,
+    );
+    match Run::acquire(marker, build) {
+        Ok(mut run) => {
+            match run.start() {
+                Ok(true) => {}
+                Ok(false) => give_up("Previous NR session was interrupted".into()),
+                Err(e) => session_error("Cannot check the NR session marker", e),
+            }
+            let _ = RUN.set(Mutex::new(run));
+        }
+        Err(e) => session_error("Cannot own the NR session lock", e),
+    }
+}
+
+fn session_error(reason: &str, e: io::Error) {
+    let detail = e
+        .raw_os_error()
+        .map_or_else(|| e.to_string(), |code| format!("error {code}"));
+    give_up(format!("{reason} ({detail})"));
+}
+
+/// No presenter, fence or driver waits on the exit path. Serialize with
+/// marker creation so no toggle can rearm it after a clean close.
+pub fn clean_exit(code: u32) {
+    if code == 0 {
+        CLOSED.store(true, Relaxed);
+        if let Some(run) = RUN.get()
+            && let Err(e) = held(run).exit(code)
+        {
+            session_error("Cannot clear the NR session marker", e);
+        }
+        if let Some(session) = crate::pipeline::evidence::session() {
+            session.end();
+        }
+    }
 }
 
 pub fn ask(on: Option<bool>) {
@@ -146,8 +289,8 @@ pub fn ask_scale(scale: Option<f64>) {
     ASKED_SCALE.store(bits, Relaxed);
 }
 
-/// The scales offered: the whole size, three quarters, a half.
-pub const SCALES: [f32; 3] = [1.0, 0.75, 0.5];
+/// Fractions of each output dimension, largest first to break ties.
+pub const SCALES: [f32; 4] = [1.0, 0.75, 0.5, 0.25];
 
 fn nearest_scale(v: f32) -> f32 {
     let mut best = SCALES[0];
@@ -238,19 +381,40 @@ impl Tuning {
     }
 }
 
+fn feature_creation_error(result: u32) -> String {
+    format!("NR {result:#x}. Check driver and Get Runtimes")
+}
+
+fn failure_status(why: &str) -> String {
+    // One 74-column F10 row. Long driver errors remain in the local log.
+    let message = format!("{why}. Restart to retry.");
+    if message.chars().count() <= 74 {
+        message
+    } else {
+        "Unavailable. See local log for details. Restart to retry.".into()
+    }
+}
+
+// F10 has one 74-column row. The log gives the full warning (#2435, #3756).
+const DIRECT_PAUSE: &str =
+    "openNR paused: MFG Unlocker GPU hang risk. Force: VICECRY_NR_DIRECT_LEGACY=1";
+
 /// The latest frame determines status. A cumulative count cannot establish
 /// that a new resolution or a resumed scene actually evaluated.
 pub fn status() -> String {
+    if let Some(why) = GIVEN_UP.get() {
+        return failure_status(why);
+    }
     if !asked() {
         return String::new();
     }
-    if let Some(why) = GIVEN_UP.get() {
-        // One 74-column status row. Long driver errors remain in the local log.
-        return if why.chars().count() <= 55 {
-            format!("{why}. Restart to retry.")
-        } else {
-            "Unavailable. See local log for details. Restart to retry.".into()
-        };
+    match PAUSE.load(Relaxed) {
+        MEMORY => return "Paused for GPU memory. Waiting for 300 stable frames.".into(),
+        DIRECT => return DIRECT_PAUSE.into(),
+        _ => {}
+    }
+    if !crate::dlss::on() {
+        return "Enable DLSS, FSR or XeSS upscaling to use Neural Rendering.".into();
     }
     let applied = f32::from_bits(ACTIVE_SCALE.load(Relaxed));
     if applied == 0.0 {
@@ -268,13 +432,17 @@ fn scale_name(scale: f32) -> String {
     format!("{:.0}% resolution", scale.min(1.0) * 100.0)
 }
 
-/// Ends neural rendering for the run, saying why once.
-fn give_up(why: String) {
-    // Keep the saved preference visible without requesting more inputs.
+/// Keep the saved preference, but require fresh guides when upscaling resumes.
+fn suspend() {
     let _ = EPOCH.fetch_update(Relaxed, Relaxed, |current| {
         (current > PENDING).then_some(PENDING)
     });
     ACTIVE_SCALE.store(0, Relaxed);
+}
+
+/// Ends neural rendering for the run, saying why once.
+fn give_up(why: String) {
+    suspend();
     if GIVEN_UP.set(why.clone()).is_ok() {
         tracing::warn!("DLSS neural rendering: off for the rest of the run: {why}");
     }
@@ -362,17 +530,18 @@ fn usable(device: &ID3D12Device, format: DXGI_FORMAT, store: bool, sample: bool)
                 && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0 != 0))
 }
 
-fn fits_budget(memory: Option<[u64; 4]>, size: [u32; 2], work: [u32; 2]) -> bool {
+fn fits_budget(memory: Option<crate::cardmem::Figures>, size: [u32; 2], work: [u32; 2]) -> bool {
     // Lower bound for the two proxy-sized textures and full-size resolve.
     // NGX can still refuse creation if its own allocations do not fit.
-    let Some([budget, used, ..]) = memory else {
+    let Some(crate::cardmem::Figures { budget, used, .. }) = memory else {
         return false;
     };
     let pixels = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
-    budget.saturating_sub(used)
-        >= pixels(size)
-            .saturating_mul(4)
-            .saturating_add(pixels(work).saturating_mul(8))
+    budget > used
+        && budget - used
+            >= pixels(size)
+                .saturating_mul(4)
+                .saturating_add(pixels(work).saturating_mul(8))
 }
 
 fn fresh_dispatch(serial: u64, last: u64) -> bool {
@@ -407,39 +576,12 @@ fn guide_region(used: [u32; 2], texture: [u32; 2]) -> [u32; 2] {
 
 /// The NGX feature and the map it is made and evaluated with.
 struct Feature {
-    handle: usize,
-    params: usize,
+    inner: Arc<runtime::Feature>,
     /// Our fence's value behind the list that made it: evaluated only on
     /// lists that run after that one has finished.
     made_at: u64,
     /// Nothing was evaluated with it yet: the model's history starts anew.
     fresh: bool,
-}
-
-// SAFETY: a handle and a map of NGX's, used under `crate::dlss::lock`.
-unsafe impl Send for Feature {}
-
-impl Drop for Feature {
-    fn drop(&mut self) {
-        let Some(ngx) = crate::dlss::ngx() else {
-            return;
-        };
-        let _held = crate::dlss::lock();
-        // SAFETY: a handle and a map from the core; no list that names
-        // them is still to run (dropped only behind our fence).
-        unsafe {
-            if self.handle != 0 {
-                let result = (ngx.release)(self.handle as *mut c_void);
-                if !succeeded(result) {
-                    tracing::warn!(
-                        result = format_args!("{result:#x}"),
-                        "DLSS neural rendering: the feature could not be released"
-                    );
-                }
-            }
-            (ngx.destroy)(self.params as *mut Params);
-        }
-    }
 }
 
 /// Our three textures: the proxy the model is shown and what it gives,
@@ -729,6 +871,7 @@ struct State {
     /// Our passes, made at the first frame.
     pass: Option<Pass>,
     textures: Option<Textures>,
+    session: Option<Arc<runtime::Backend>>,
     feature: Option<Feature>,
     /// Things lists of ours name, each until our fence passes its value.
     retiring: Vec<(u64, Box<dyn Any + Send>)>,
@@ -746,7 +889,103 @@ struct State {
 // SAFETY: host objects that are free-threaded, used by whoever holds the lock.
 unsafe impl Send for State {}
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
+const MEMORY: u32 = 1;
+const DIRECT: u32 = 2;
+static PAUSE: AtomicU32 = AtomicU32::new(0);
+
+fn pause(reason: u32) {
+    // The presenter is the sole writer. F10 only reads the snapshot.
+    if PAUSE.load(Relaxed) != reason {
+        PAUSE.store(reason, Relaxed);
+        match reason {
+            MEMORY => tracing::warn!("DLSS neural rendering: paused for GPU memory pressure"),
+            DIRECT => tracing::warn!(
+                "DLSS neural rendering: openNR paused to avoid a known GPU hang with DLSS FG \
+                 and MFG Unlocker (#2435/#3756). Set VICECRY_NR_DIRECT_LEGACY=1 at your own risk."
+            ),
+            _ => tracing::info!("DLSS neural rendering: resuming with fresh guides"),
+        }
+    }
+}
+
+// Lives across teardown and F10 changes. Only the presenter advances it.
+#[derive(Default)]
+struct Recovery {
+    good: u16,
+    last: Option<u64>,
+}
+
+impl Recovery {
+    fn observe(&mut self, frame: u64, good: bool) -> bool {
+        if !good {
+            self.good = 0;
+        } else if self.last != Some(frame) {
+            self.good += 1;
+        }
+        self.last = Some(frame);
+        self.good >= 300
+    }
+}
+
+fn pressured(level: u32, memory: Option<crate::cardmem::Figures>) -> bool {
+    level >= 3 || memory.is_some_and(|f| f.over_budget())
+}
+
+struct Presenter {
+    state: Option<State>,
+    recovery: Option<Recovery>,
+}
+
+static STATE: Mutex<Presenter> = Mutex::new(Presenter {
+    state: None,
+    recovery: None,
+});
+
+impl Presenter {
+    fn memory_blocked(
+        &mut self,
+        frame: u64,
+        level: u32,
+        memory: Option<crate::cardmem::Figures>,
+        size: [u32; 2],
+        work: [u32; 2],
+    ) -> bool {
+        let bad = pressured(level, memory);
+        if bad {
+            self.recovery.get_or_insert_default();
+        }
+        let Some(recovery) = &mut self.recovery else {
+            return false;
+        };
+        let good = !bad && self.state.is_none() && fits_budget(memory, size, work);
+        if recovery.observe(frame, good) {
+            self.recovery = None;
+            return false;
+        }
+        true
+    }
+
+    fn stop(&mut self) {
+        suspend();
+        if NEEDS_CLEANUP.load(Relaxed) {
+            release(&mut self.state);
+            if self.state.is_none() {
+                crate::dlssfg::release_nr_inputs();
+                NEEDS_CLEANUP.store(false, Relaxed);
+            }
+        }
+    }
+}
+
+fn reap_completed<T>(finished: u64, retiring: &mut Vec<(u64, T)>) -> Option<u64> {
+    // D3D12 reports device removal as UINT64_MAX. No work can be inferred
+    // complete, including timestamp readbacks and command allocator reuse.
+    if finished == u64::MAX {
+        return None;
+    }
+    retiring.retain(|(value, _)| *value > finished);
+    Some(finished)
+}
 
 impl State {
     fn new(host: &Host) -> Option<State> {
@@ -763,6 +1002,7 @@ impl State {
             made_for: None,
             pass: None,
             textures: None,
+            session: None,
             feature: None,
             retiring: Vec::new(),
             last_serial: 0,
@@ -778,10 +1018,14 @@ impl State {
     fn reap(&mut self) -> u64 {
         // SAFETY: our fence.
         let finished = unsafe { self.fence.GetCompletedValue() };
+        let Some(finished) = reap_completed(finished, &mut self.retiring) else {
+            crate::host::fail_hr(DXGI_ERROR_DEVICE_REMOVED, format_args!(
+                "DLSS neural rendering: device removed while checking the submission fence"
+            ));
+        };
         if let Some(timer) = &mut self.timer {
             timer.reap(finished);
         }
-        self.retiring.retain(|(value, _)| *value > finished);
         finished
     }
 
@@ -825,6 +1069,7 @@ impl State {
                             &allocator,
                             None,
                         )?;
+                        crate::host::name(&list, || "dlss nr".to_owned());
                         list.Close()?;
                         Ok(OwnList {
                             allocator,
@@ -862,7 +1107,7 @@ impl State {
         // The queue may have accepted the list before signalling failed:
         // what it names cannot be let go without the fence.
         if let Err(error) = host.run_own_over_picture(&own.list, &self.fence, self.sent + 1) {
-            crate::host::fail(format_args!(
+            crate::host::fail_hr(error.code(), format_args!(
                 "DLSS neural rendering: a submitted list could not be tracked ({error})"
             ));
         }
@@ -922,25 +1167,14 @@ fn texture(
 
 /// A map of the core's for the feature, with what the model reads when the
 /// feature is made: its size, its tuning, and no interface or mask inputs.
-fn creation_map(ngx: &Ngx, [width, height]: [u32; 2], tuning: &Tuning) -> Result<Map, String> {
-    let _held = crate::dlss::lock();
-    let mut params = std::ptr::null_mut();
-    // SAFETY: the export; it writes the map's pointer, which is the caller's to destroy.
-    let result = unsafe { (ngx.capability)(&mut params) };
-    if !succeeded(result) || params.is_null() {
-        return Err(format!("NGX gave no parameter map ({result:#x})"));
-    }
-    let map = Map {
-        params,
-        layout: ngx.layout,
-    };
+fn configure_creation(map: &Map, [width, height]: [u32; 2], tuning: &Tuning) {
     map.set_u32(c"DLSSNR.Enabled", 1);
     map.set_u32(c"DLSSNR.Width", width);
     map.set_u32(c"DLSSNR.Height", height);
     map.set_u32(c"CreationNodeMask", 1);
     map.set_u32(c"VisibilityNodeMask", 1);
     map.set_u32(c"DLSSNR.Hint.Render.Preset", tuning.preset);
-    tuning.set(&map);
+    tuning.set(map);
     map.set_u32(c"DLSSNR.UICorrection", 1);
     for name in [
         c"DLSSNR.ControlMask",
@@ -966,7 +1200,6 @@ fn creation_map(ngx: &Ngx, [width, height]: [u32; 2], tuning: &Tuning) -> Result
     ] {
         map.set_u32(name, 0);
     }
-    Ok(map)
 }
 
 /// What one evaluation is given.
@@ -1050,6 +1283,11 @@ fn release(state: &mut Option<State>) {
     s.retire_made();
     if s.reap() >= s.sent {
         *state = None;
+        if let Some(run) = RUN.get()
+            && let Err(e) = held(run).disarm()
+        {
+            session_error("Cannot clear the NR session marker", e);
+        }
         tracing::info!("DLSS neural rendering: off; its feature and textures are released");
     }
 }
@@ -1064,33 +1302,74 @@ pub(crate) fn present(
     size: [u32; 2],
     format: DXGI_FORMAT,
 ) -> Option<Arc<HostTexture>> {
-    if !asked() || GIVEN_UP.get().is_some() {
-        if NEEDS_CLEANUP.load(Relaxed) {
-            let mut state = held(&STATE);
-            release(&mut state);
-            if state.is_none() {
-                crate::dlssfg::release_nr_inputs();
-                NEEDS_CLEANUP.store(false, Relaxed);
+    if !asked() || CLOSED.load(Relaxed) || GIVEN_UP.get().is_some() || !crate::dlss::on() {
+        if NEEDS_CLEANUP.load(Relaxed) || PAUSE.load(Relaxed) != 0 {
+            let mut presenter = held(&STATE);
+            if let Some(recovery) = &mut presenter.recovery {
+                recovery.observe(crate::frame::current(), false);
             }
+            presenter.stop();
         }
         return None;
     }
-    if epoch() == 0 {
-        if let Err(reason) = runtime::check(host) {
+    let mut presenter = held(&STATE);
+    let frame = crate::frame::current();
+    if presenter.memory_blocked(
+        frame,
+        crate::cardmem::pressure_level(),
+        crate::cardmem::figures(),
+        size,
+        work_size(size, scale()),
+    ) {
+        pause(MEMORY);
+        presenter.stop();
+        return None;
+    }
+    let evidence = match runtime::check(host) {
+        Ok(evidence) => evidence,
+        Err(reason) => {
             give_up(reason.to_owned());
+            presenter.stop();
             return None;
         }
+    };
+    if evidence.blocked() || (PAUSE.load(Relaxed) == DIRECT && presenter.state.is_some()) {
+        pause(DIRECT);
+        presenter.stop();
+        return None;
+    }
+    pause(0);
+    if epoch() == 0 {
         static NEXT: AtomicU64 = AtomicU64::new(PENDING + 1);
         EPOCH
             .compare_exchange(PENDING, NEXT.fetch_add(1, Relaxed), Relaxed, Relaxed)
             .ok()?;
     }
     let _zone = vicecry_tracy::zone!("neural rendering: present");
-    let mut guard = held(&STATE);
     let mut enhanced = None;
     let start = Instant::now();
-    evaluate(host, shown, size, format, &mut guard, &mut enhanced);
     NEEDS_CLEANUP.store(true, Relaxed);
+    evaluate(
+        host,
+        shown,
+        size,
+        format,
+        &mut presenter.state,
+        evidence,
+        &mut enhanced,
+    );
+    let blocked = PAUSE.load(Relaxed);
+    if blocked != 0 {
+        if blocked == MEMORY {
+            presenter
+                .recovery
+                .get_or_insert_default()
+                .observe(frame, false);
+        }
+        presenter.stop();
+        return None;
+    }
+    let guard = &presenter.state;
     let applied = if enhanced.is_some() {
         guard.as_ref().map_or(0, |s| s.resolution.applied.to_bits())
     } else {
@@ -1125,11 +1404,9 @@ fn evaluate(
     size: [u32; 2],
     format: DXGI_FORMAT,
     guard: &mut Option<State>,
+    evidence: &runtime::Evidence,
     enhanced: &mut Option<Arc<HostTexture>>,
 ) {
-    let Some(ngx) = crate::dlss::ngx() else {
-        return;
-    };
     let current = epoch();
     if current == 0 {
         return;
@@ -1201,8 +1478,8 @@ fn evaluate(
         // are made again.
         s.retire_made();
         s.reap();
-        if !fits_budget(host.video_memory(), size, work) {
-            return give_up("Insufficient local GPU memory for Neural Rendering".to_owned());
+        if !fits_budget(crate::cardmem::fresh_figures(), size, work) {
+            return pause(MEMORY);
         }
         let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         let textures = (|| {
@@ -1226,41 +1503,42 @@ fn evaluate(
     if s.feature.is_none() {
         // Made on a list of its own: it is evaluated only once that list
         // has run, so this frame is shown as it is.
-        let map = match creation_map(ngx, work, &tuning) {
-            Ok(map) => map,
-            Err(why) => return give_up(why),
+        if s.session.is_none() {
+            let Some(run) = RUN.get() else {
+                return give_up("Cannot own the NR session lock".into());
+            };
+            if let Err(e) = held(run).arm(&evidence.describe()) {
+                return session_error("Cannot persist the NR session marker", e);
+            }
+            match runtime::Backend::open(host) {
+                Ok(Some(session)) => s.session = Some(Arc::new(session)),
+                Ok(None) => return pause(DIRECT),
+                Err(why) => return give_up(why),
+            }
+        }
+        let mut inner = match runtime::Feature::prepare(s.session.as_ref().unwrap(), |map| {
+            configure_creation(map, work, &tuning)
+        }) {
+            Ok(feature) => feature,
+            Err(why) => return give_up(why.into()),
         };
         host.log_video_memory("right before the DLSS neural rendering feature is made");
-        let mut handle = std::ptr::null_mut();
         let mut result = 0;
-        let ran = s.run(host, |list| {
-            let _held = crate::dlss::lock();
-            // SAFETY: an open list of ours, a map of the core's and its out pointer.
-            result = unsafe {
-                (ngx.create)(
-                    list.as_raw(),
-                    NGX_FEATURE_NEURAL_RENDERING,
-                    map.params,
-                    &mut handle,
-                )
-            };
-        });
+        let ran = s.run(host, |list| result = inner.create(list));
         host.log_video_memory("right after the DLSS neural rendering feature is made");
         // (Dropped behind the list that may name it: the map and, if one
         // was made, the feature.)
         let feature = Feature {
-            handle: handle as usize,
-            params: map.params as usize,
+            inner: Arc::new(inner),
             made_at: s.sent,
             fresh: true,
         };
-        if !ran || !succeeded(result) || handle.is_null() {
+        if !ran || !succeeded(result) || !feature.inner.created() {
             s.retire(Box::new(feature));
-            return give_up(if ran {
-                format!(
-                    "NGX did not make the feature ({result:#x}): the driver or the card does not offer DLSS 5 neural \
-                     rendering to this program (GeForce RTX 50 and a current driver are needed)"
-                )
+            return give_up(if result == runtime::OUT_OF_DATE {
+                runtime::UPDATE.into()
+            } else if ran {
+                feature_creation_error(result)
             } else {
                 "the list that makes the feature did not run".to_owned()
             });
@@ -1302,13 +1580,7 @@ fn evaluate(
     let Some(pass) = s.pass.clone() else {
         return;
     };
-    let (handle, map) = (
-        feature.handle as *const c_void,
-        Map {
-            params: feature.params as *mut Params,
-            layout: ngx.layout,
-        },
-    );
+    let inner = feature.inner.clone();
     let frame = Frame {
         textures: &textures,
         inputs: &inputs,
@@ -1322,7 +1594,7 @@ fn evaluate(
         same_size: u32::from(work == size),
         src: size,
         work,
-        white: crate::hdr::paper_white(),
+        white: crate::hdr::scene_paper_white(),
         max_ratio: MAX_RATIO,
         pad: [0.0; 2],
     };
@@ -1332,9 +1604,7 @@ fn evaluate(
     let picture_view = Some((&shown.texture, kind.view));
     let mut result = None;
     let mut timer = s.timer.take();
-    let sample = timer
-        .as_ref()
-        .filter(|t| t.idle() && EVALUATED.load(Relaxed).is_multiple_of(300));
+    let sample = timer.as_ref().filter(|t| t.sample(EVALUATED.load(Relaxed)));
     let ran = s.run(host, |list| {
         if let Some(t) = sample {
             t.mark(list, 0);
@@ -1367,14 +1637,7 @@ fn evaluate(
         if let Some(t) = sample {
             t.mark(list, 1);
         }
-        let evaluated = {
-            let _held = crate::dlss::lock();
-            set_evaluation(&map, &frame, &tuning);
-            // SAFETY: an open list of ours, the feature and its map; the
-            // resources the map names are live and at rest, and kept until
-            // the list has run.
-            unsafe { (ngx.evaluate)(list.as_raw(), handle, map.params, std::ptr::null()) }
-        };
+        let evaluated = inner.evaluate(list, |map| set_evaluation(map, &frame, &tuning));
         if let Some(t) = sample {
             t.mark(list, 2);
         }
@@ -1451,7 +1714,9 @@ fn evaluate(
                     "DLSS neural rendering: NGX refused an evaluation; the frame is shown as it is"
                 );
             }
-            if s.failures >= GIVE_UP_AFTER {
+            if refused == Some(runtime::OUT_OF_DATE) {
+                give_up(runtime::UPDATE.into());
+            } else if s.failures >= GIVE_UP_AFTER {
                 give_up(match refused {
                     Some(code) => {
                         format!("NGX refused {GIVE_UP_AFTER} evaluations in a row (last {code:#x})")
@@ -1489,10 +1754,198 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_exact_direct_override_is_accepted() {
+        assert!(DIRECT_PAUSE.len() <= 74);
+        assert!(DIRECT_PAUSE.contains("MFG Unlocker GPU hang risk"));
+        assert!(DIRECT_PAUSE.contains("VICECRY_NR_DIRECT_LEGACY=1"));
+        assert!(direct_override(Some("1")));
+        for value in [None, Some(" 1 "), Some("true"), Some("on"), Some("0")] {
+            assert!(!direct_override(value));
+        }
+    }
+
+    fn with_marker(test: impl FnOnce(PathBuf)) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "nr-run-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let marker = dir.join("nr-session.lock");
+        test(marker.clone());
+        fs::remove_file(marker.with_extension("owner")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_session_is_consumed_once_and_only_by_the_owner() {
+        with_marker(|path| {
+            let acquire = || Run::acquire(path.clone(), "build");
+            let mut live = acquire().unwrap();
+            assert!(live.start().unwrap());
+            assert!(!path.exists());
+            live.arm("route=signed").unwrap();
+            assert!(acquire().is_err());
+            live.exit(1).unwrap();
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                "build=build\nroute=signed\n"
+            );
+            drop(live);
+            let mut interrupted = acquire().unwrap();
+            assert!(!interrupted.start().unwrap());
+            assert!(interrupted.arm("toggle").is_err());
+            assert!(!path.exists());
+            assert!(acquire().is_err());
+            drop(interrupted);
+            let mut next = acquire().unwrap();
+            assert!(next.start().unwrap());
+            next.arm("first").unwrap();
+            next.disarm().unwrap();
+            next.arm("second").unwrap();
+            next.exit(0).unwrap();
+            next.exit(0).unwrap();
+            assert!(!path.exists());
+            assert!(next.arm("late").is_err());
+        });
+    }
+
+    #[test]
+    fn torn_busy_and_unwritable_markers_fail_closed() {
+        with_marker(|path| {
+            let acquire = || Run::acquire(path.clone(), "build").unwrap();
+            let mut run = acquire();
+            assert!(run.start().unwrap());
+            fs::write(&path, []).unwrap();
+            assert!(run.arm("cannot overwrite").is_err());
+            assert!(!run.armed);
+            drop(run);
+            let busy = OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            let mut run = acquire();
+            assert!(run.start().is_err());
+            assert!(run.arm("busy").is_err());
+            drop((busy, run));
+            assert!(!acquire().start().unwrap());
+            assert!(!path.exists());
+            let mut run = acquire();
+            assert!(run.start().unwrap());
+            run.arm("ok").unwrap();
+            let busy = OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            assert!(run.exit(0).is_err());
+            assert!(run.armed && !run.admitted);
+            drop(busy);
+            run.exit(0).unwrap();
+            assert!(!path.exists());
+        });
+    }
+
+    #[test]
+    fn failed_write_leaves_evidence_but_never_arms_a_backend() {
+        with_marker(|path| {
+            let mut run = Run::acquire(path.clone(), "build").unwrap();
+            assert!(run.start().unwrap());
+            let result = run.persist(|file| {
+                file.write_all(b"partial")?;
+                Err(io::Error::other("simulated write failure"))
+            });
+            assert!(result.is_err() && !run.armed);
+            run.exit(0).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"partial");
+            drop(run);
+            let mut next = Run::acquire(path, "build").unwrap();
+            assert!(!next.start().unwrap());
+            assert!(!next.admitted);
+        });
+    }
+
+    #[test]
+    fn clean_close_serializes_with_rearm() {
+        with_marker(|path| {
+            let run = Mutex::new(Run::acquire(path.clone(), "build").unwrap());
+            assert!(held(&run).start().unwrap());
+            std::thread::scope(|scope| {
+                scope.spawn(|| held(&run).exit(0).unwrap());
+                scope.spawn(|| {
+                    let _ = held(&run).arm("race");
+                });
+            });
+            assert!(!path.exists());
+            assert!(held(&run).arm("late").is_err());
+        });
+    }
+
+    fn figures(budget: u64, used: u64) -> Option<crate::cardmem::Figures> {
+        Some(crate::cardmem::Figures {
+            system: budget + 1,
+            budget,
+            used,
+        })
+    }
+
+    #[test]
+    fn recovery_requires_distinct_good_frames_and_room_for_the_current_size() {
+        let mut p = Presenter {
+            state: None,
+            recovery: None,
+        };
+        let size = [128, 128];
+        let need = 128 * 128 * 12;
+        let fit = figures(need + 1, 1);
+        assert!(!p.memory_blocked(0, 2, None, size, size));
+        assert!(!p.memory_blocked(0, 2, figures(1, 1), size, size));
+        assert!(p.memory_blocked(0, 2, figures(1, 2), size, size));
+        for level in [3, 4] {
+            assert!(p.memory_blocked(0, level, fit, size, size));
+        }
+        for frame in 1..=299 {
+            assert!(p.memory_blocked(frame, 2, fit, size, size));
+            assert!(p.memory_blocked(frame, 2, fit, size, size));
+        }
+        assert_eq!(p.recovery.as_ref().unwrap().good, 299);
+        assert!(p.memory_blocked(299, 3, fit, size, size));
+        assert!(p.memory_blocked(299, 2, fit, size, size));
+        assert_eq!(p.recovery.as_ref().unwrap().good, 0);
+        for bad in [None, figures(0, 0), figures(1, 1), figures(need, 1)] {
+            assert!(p.memory_blocked(300, 2, bad, size, size));
+        }
+        assert!(p.memory_blocked(301, 2, fit, size, size));
+        assert!(p.memory_blocked(302, 2, fit, [256, 128], size));
+        assert_eq!(p.recovery.as_ref().unwrap().good, 0);
+        for frame in 303..602 {
+            assert!(p.memory_blocked(frame, 2, fit, size, size));
+        }
+        assert!(!p.memory_blocked(602, 2, fit, size, size));
+        assert!(p.recovery.is_none());
+    }
+
+    #[test]
     fn repeated_presents_cannot_evaluate_the_same_guides() {
         assert!(!fresh_dispatch(0, 1));
         assert!(!fresh_dispatch(7, 7));
         assert!(fresh_dispatch(8, 7));
+    }
+
+    #[test]
+    fn removed_device_never_retires_work_or_returns_a_reusable_fence() {
+        let mut retiring = vec![(1, "feature"), (2, "textures")];
+        assert_eq!(reap_completed(u64::MAX, &mut retiring), None);
+        assert_eq!(retiring, [(1, "feature"), (2, "textures")]);
+        assert_eq!(reap_completed(1, &mut retiring), Some(1));
+        assert_eq!(retiring, [(2, "textures")]);
+        assert_eq!(
+            reap_completed(u64::MAX - 1, &mut retiring),
+            Some(u64::MAX - 1)
+        );
+        assert!(retiring.is_empty());
     }
 
     #[test]
@@ -1524,11 +1977,18 @@ mod tests {
         assert!(valid_surface(&desc, size, PROXY_FORMAT, kind));
         assert!(!valid_surface(&desc, [1280, 720], PROXY_FORMAT, kind));
         assert!(!valid_surface(&desc, size, DXGI_FORMAT(24), kind));
+        for height in [0, 1, 63] {
+            let tiny = D3D12_RESOURCE_DESC {
+                Height: height,
+                ..desc
+            };
+            assert!(!valid_surface(&tiny, [1920, height], PROXY_FORMAT, kind));
+        }
         desc.Flags = D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
         assert!(!valid_surface(&desc, size, PROXY_FORMAT, kind));
         assert!(!fits_budget(None, size, size));
-        assert!(!fits_budget(Some([4, 8, 0, 0]), size, size));
-        assert!(fits_budget(Some([1 << 30, 0, 0, 0]), size, size));
+        assert!(!fits_budget(figures(4, 8), size, size));
+        assert!(fits_budget(figures(1 << 30, 0), size, size));
     }
 
     #[test]
@@ -1600,6 +2060,16 @@ mod tests {
     }
 
     #[test]
+    fn quarter_scale_keeps_even_dimensions_and_the_model_minimum() {
+        assert_eq!(nearest_scale(0.25), 0.25);
+        assert_eq!(nearest_scale(0.375), 0.5);
+        assert_eq!(work_size([1920, 1080], 0.25), [480, 270]);
+        assert_eq!(work_size([1366, 768], 0.25), [342, 192]);
+        assert_eq!(work_size([320, 180], 0.25), [80, 64]);
+        assert_eq!(work_size([64, 64], 0.25), [64, 64]);
+    }
+
+    #[test]
     fn scale_edits_coalesce_and_cancel() {
         let t = Instant::now();
         let mut r = Resolution::new(1.0);
@@ -1614,10 +2084,22 @@ mod tests {
     }
 
     #[test]
+    fn feature_rejection_keeps_the_code_and_guidance_in_one_f10_row() {
+        let message = failure_status(&feature_creation_error(0xbad00001));
+        assert_eq!(
+            message,
+            "NR 0xbad00001. Check driver and Get Runtimes. Restart to retry."
+        );
+        assert!(message.chars().count() <= 74);
+        assert!(failure_status(&"x".repeat(56)).contains("local log"));
+    }
+
+    #[test]
     fn the_status_names_the_model_resolution() {
         assert_eq!(scale_name(1.0), "100% resolution");
         assert_eq!(scale_name(0.75), "75% resolution");
         assert_eq!(scale_name(0.5), "50% resolution");
+        assert_eq!(scale_name(0.25), "25% resolution");
     }
 
     #[test]
@@ -1657,6 +2139,12 @@ mod tests {
         ask(Some(true));
         assert!(asked());
         assert_eq!(epoch(), 0, "no probe has passed");
+        EPOCH.store(PENDING + 1, Relaxed);
+        ACTIVE_SCALE.store(0.75_f32.to_bits(), Relaxed);
+        suspend();
+        assert!(asked(), "disabling the upscaler preserves the preference");
+        assert_eq!(epoch(), 0, "stale guides cannot be reused");
+        assert_eq!(ACTIVE_SCALE.load(Relaxed), 0);
         ask(None);
         assert!(!asked());
         assert_eq!(epoch(), 0);

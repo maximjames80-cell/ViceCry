@@ -49,25 +49,15 @@ fn memory(cache: &Path) -> Check {
     )
 }
 
-// PC Tuning is a Windows performance mode (power scheme, Game Mode, GPU
-// preference, background-process pauses). The Linux launcher keeps the
-// feature compiling with graceful no-ops so the Setup page stays honest.
-pub(crate) fn elevated_powershell(_script: &str) -> Result<()> {
-    Err("PC Tuning is only available on Windows".into())
-}
-
-pub(crate) fn set_gpu_pref_high(_exe: &Path) -> Result<()> {
-    Err("GPU preference is only available on Windows".into())
-}
-
 pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
-    let (hw, count) = super::hardware::cached();
+    let (hw, inventory) = super::hardware::cached();
     let detail = format!(
         "{} adapter(s): {}. Guest selection unverified.",
-        count,
+        inventory.count,
         hw.gpu.as_deref().unwrap_or("unknown")
     );
     let mut checks = vec![Check::new("gpu", "Graphics card", Status::Info, detail)];
+    checks.extend(inventory.bus_check());
     if let Some(bytes) = hw.vram_bytes {
         checks.extend(check_preset(
             &Facts {

@@ -11,7 +11,7 @@ fn span(skew: u32, from: u32, to: u32) -> CardSpan {
 
 #[test]
 fn disjoint_writes_share_one_compare_and_fetch_run() {
-    // The two declaration densities from Xyzstk's larpcity/larp#3392.
+    // The two declaration densities from Xyzstk's upstream#3392.
     for (stride, declarations) in [(256, 4096), (PIECE, 16)] {
         let mut plan = CardCompares::new(7, 23 * 4);
         let mut count = 0;

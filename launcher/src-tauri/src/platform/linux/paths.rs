@@ -170,7 +170,7 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     [
         env.data().map(|d| d.join("data")),
         env.xdg("XDG_CONFIG_HOME", ".config")
-            .map(|d| d.join("app.vortexai.vicecry/data")),
+            .map(|d| d.join("app.upstream.vicecry/data")),
         env.xdg("XDG_DATA_HOME", ".local/share")
             .map(|d| d.join("vicecry/data")),
     ]
@@ -358,7 +358,7 @@ pub(crate) fn check_path(key: &str, path: &Path) -> Result<()> {
             env.game(path)?;
         }
         "vicecryExe" => {
-            ensure!(!path.as_os_str().is_empty(), "Check the VICECRY core in Settings → Folders.");
+            ensure!(!path.as_os_str().is_empty(), "Check the ViceCry core in Settings → Launcher → Folders.");
             super::validate_runtime(path)?;
         }
         "proton" | "wine" | "protonPrefix" | "winePrefix" | "fsr" => {

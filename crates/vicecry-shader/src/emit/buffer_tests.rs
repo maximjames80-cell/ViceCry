@@ -1,4 +1,4 @@
-//! Synthetic Wave64 compute programs adapted from LarpCity #6131. These exercise
+//! Synthetic Wave64 compute programs adapted from the upstream fork #6131. These exercise
 //! translation on a simulated Wave32 host without dispatching a divergent shader.
 
 use super::{HostShader, lane_pairs, lower, paired_or_refused, validator::Validator};

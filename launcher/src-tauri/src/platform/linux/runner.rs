@@ -155,8 +155,16 @@ impl LaunchContext {
         install.validate(&c.paths.vicecry_exe)?;
         c.paths.vicecry_exe = install.core.clone();
         c.paths.shader_replace = install.shaders.clone();
-        // Do not inherit entitlement flags from a different launcher session.
-        env.0.remove(OsStr::new("VICECRY_OWNED"));
+        // Preflight and launch both start from this snapshot. Let the shared
+        // launch plan select compatible NGX hooks from the current settings.
+        for key in [
+            "VICECRY_OWNED",
+            "VICECRY_MFG_UNLOCKER",
+            "VICECRY_DLSS_INT8_FG",
+            "VICECRY_DLSS_INT8",
+        ] {
+            env.0.remove(OsStr::new(key));
+        }
         let game = env.selected_game(c)?;
         c.paths.game_dir = game.parent().unwrap().to_owned();
         if game.file_name() != Some(OsStr::new(crate::config::GAME_EXE)) {
@@ -193,7 +201,12 @@ impl LaunchContext {
     pub(crate) fn command(&self, kind: Kind) -> Command {
         let mut cmd = self.install.script(&self.env, "run.sh");
         if kind == Kind::Shaders {
-            for k in ["VICECRY_MODS_DIR", "VICECRY_MNK_BINDINGS", "VICECRY_NO_MODS"] {
+            for k in [
+                "VICECRY_MODS_DIR",
+                "VICECRY_MNK_BINDINGS",
+                "VICECRY_NO_MODS",
+                "VICECRY_RAIN_FIX",
+            ] {
                 cmd.env_remove(k);
             }
         }
@@ -288,5 +301,64 @@ impl LaunchContext {
     }
     pub(crate) fn mouse_override(&self) -> Option<std::ffi::OsString> {
         self.env.0.get(OsStr::new("VICECRY_MOUSE_RAW_THREAD")).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_discards_stale_hooks_but_keeps_streamline_and_frame_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut config = Config::default();
+        config.paths.game_dir = root.join("game");
+        std::fs::create_dir(&config.paths.game_dir).unwrap();
+        std::fs::write(config.paths.game_dir.join(crate::config::GAME_EXE), b"").unwrap();
+        let install = Install {
+            scripts: root.join("linux"),
+            core: root.join("vicecry.exe"),
+            shaders: root.join("shader-replace"),
+        };
+        let env = Environment(
+            [
+                ("HOME".into(), root.as_os_str().to_owned()),
+                ("VICECRY_MFG_UNLOCKER".into(), "/old/unlocker.dll".into()),
+                ("VICECRY_DLSS_INT8_FG".into(), "1".into()),
+                ("VICECRY_DLSS_INT8".into(), "m-int8".into()),
+                ("VICECRY_STREAMLINE_DIR".into(), "/custom/streamline".into()),
+                ("VICECRY_FRAME_GENERATOR".into(), "dlss".into()),
+                ("VICECRY_FRAME_GENERATION".into(), "3x".into()),
+                ("VICECRY_XESS_FG".into(), "2".into()),
+            ]
+            .into(),
+        );
+        let ctx = LaunchContext::resolve(&mut config, env, install).unwrap();
+        assert_eq!(
+            ctx.inherited("VICECRY_STREAMLINE_DIR"),
+            Some(OsStr::new("/custom/streamline"))
+        );
+        assert_eq!(
+            ctx.inherited("VICECRY_FRAME_GENERATOR"),
+            Some(OsStr::new("dlss"))
+        );
+        // The default Linux pin takes precedence over an inherited multiplier.
+        assert_eq!(
+            ctx.inherited("VICECRY_FRAME_GENERATION"),
+            Some(OsStr::new("off"))
+        );
+        // The launch plan reads this one to keep the DLSS hooks out.
+        assert_eq!(ctx.inherited("VICECRY_XESS_FG"), Some(OsStr::new("2")));
+        for kind in [Kind::Play, Kind::Shaders] {
+            let child = ctx.command(kind);
+            for key in ["VICECRY_MFG_UNLOCKER", "VICECRY_DLSS_INT8_FG", "VICECRY_DLSS_INT8"] {
+                assert!(ctx.inherited(key).is_none(), "{key}");
+                assert!(
+                    !child.get_envs().any(|(k, v)| k == key && v.is_some()),
+                    "{key}"
+                );
+            }
+        }
     }
 }
