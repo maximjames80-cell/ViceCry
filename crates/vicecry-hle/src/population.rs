@@ -21,6 +21,11 @@ struct PopulationState {
     crowd_scale_bits: AtomicU32,
     crowd_cap_scale_bits: AtomicU32,
     traffic_scale_bits: AtomicU32,
+    /// The Smooth-16 crowd governor's multiplier (`vicecry_gpu::smooth`):
+    /// reduced while crowded scenes outrun the frame pace, back to 1.0 when
+    /// headroom returns. Multiplied with the player's own slider values.
+    governor_crowd_bits: AtomicU32,
+    governor_traffic_bits: AtomicU32,
     crowd_hooked: AtomicBool,
     traffic_hooked: AtomicBool,
     targets: OnceLock<HookTargets>,
@@ -41,6 +46,8 @@ impl PopulationState {
             crowd_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
             crowd_cap_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
             traffic_scale_bits: AtomicU32::new(1.0_f32.to_bits()),
+            governor_crowd_bits: AtomicU32::new(1.0_f32.to_bits()),
+            governor_traffic_bits: AtomicU32::new(1.0_f32.to_bits()),
             crowd_hooked: AtomicBool::new(false),
             traffic_hooked: AtomicBool::new(false),
             targets: OnceLock::new(),
@@ -75,6 +82,24 @@ impl PopulationState {
         }
     }
 
+    /// The governor's scales never boost: they only ever shrink the world to
+    /// keep the pace, and restore exactly 1.0 when the scene is affordable.
+    fn set_governor(&self, crowd: Option<f32>, traffic: Option<f32>) {
+        let crowd = crowd.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 });
+        let traffic = traffic.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 });
+        self.governor_crowd_bits.store(crowd.to_bits(), Ordering::Release);
+        self.governor_traffic_bits.store(traffic.to_bits(), Ordering::Release);
+        self.sync_targets();
+    }
+
+    fn governor_crowd(&self) -> f32 {
+        f32::from_bits(self.governor_crowd_bits.load(Ordering::Acquire))
+    }
+
+    fn governor_traffic(&self) -> f32 {
+        f32::from_bits(self.governor_traffic_bits.load(Ordering::Acquire))
+    }
+
     fn set_crowd(&self, scale: Option<f32>) {
         let s = clamp_scale(scale);
         let cap = s.min(1.0).to_bits();
@@ -98,7 +123,7 @@ impl PopulationState {
 
     fn effective_crowd(&self) -> f32 {
         if self.is_crowd_hooked() {
-            self.crowd()
+            self.crowd() * self.governor_crowd()
         } else {
             1.0
         }
@@ -106,7 +131,7 @@ impl PopulationState {
 
     fn effective_crowd_cap(&self) -> f32 {
         if self.is_crowd_hooked() {
-            self.crowd_cap()
+            self.crowd_cap() * self.governor_crowd()
         } else {
             1.0
         }
@@ -128,7 +153,7 @@ impl PopulationState {
 
     fn effective_traffic(&self) -> f32 {
         if self.is_traffic_hooked() {
-            self.traffic()
+            self.traffic() * self.governor_traffic()
         } else {
             1.0
         }
@@ -164,8 +189,23 @@ pub fn set_hook_targets(
 /// Marks whether crowd (`ped_desired_scale`, `ped_density`, `ped_scenario_density`)
 /// and traffic (`vehicle_density`, `vehicle_parked_density`) hook groups were all
 /// placed cleanly for this executable build. Incomplete groups stay locked at `1.0`.
+/// With any group hooked, this also arms the Smooth-16 crowd governor
+/// (`vicecry_gpu::smooth`): it publishes density scales while crowded scenes
+/// outrun the frame pace, multiplied with the player's own sliders here.
 pub fn mark_hooked(crowd: bool, traffic: bool) {
     STATE.mark_hooked(crowd, traffic);
+    if (crowd || traffic) && !SINK_ARMED.swap(true, Ordering::AcqRel) {
+        let armed = vicecry_gpu::smooth::on_density_scale(governor_sink);
+        tracing::info!(armed, "population: Smooth-16 crowd governor armed (adaptive density under load)");
+    }
+}
+
+static SINK_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// The governor's sink: its (crowd, traffic) scales ride on top of the
+/// player's own slider values (`set_governor` never boosts).
+fn governor_sink(crowd: f32, traffic: f32) {
+    STATE.set_governor(Some(crowd), Some(traffic));
 }
 
 /// Sets the live ambient pedestrian & scenario crowd density multiplier (`0.0..=1.5`, `None` -> `1.0`).
@@ -194,6 +234,12 @@ pub fn traffic() -> f32 {
     STATE.traffic()
 }
 
+/// The governor's scales in effect right now: (crowd, traffic). Both are
+/// `1.0` unless the Smooth-16 governor is trimming density under load.
+pub fn governor_scales() -> (f32, f32) {
+    (STATE.governor_crowd(), STATE.governor_traffic())
+}
+
 /// Status string for F10 `crowd_density` diagnostics when crowd hooks are unavailable.
 pub fn crowd_status() -> String {
     STATE.crowd_status()
@@ -207,6 +253,59 @@ pub fn traffic_status() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_governor_layer_multiplies_never_boosts_and_restores() {
+        static TEST_CROWD_CAP: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+        static TEST_CROWD: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+        static TEST_TRAFFIC: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+        let state = PopulationState::new();
+        let bits = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Acquire));
+
+        state.set_crowd(Some(0.8));
+        state.set_traffic(Some(1.2));
+        state.set_hook_targets(&TEST_CROWD_CAP, &TEST_CROWD, &TEST_TRAFFIC);
+        state.mark_hooked(true, true);
+        assert!((bits(&TEST_CROWD) - 0.8).abs() < 1e-6);
+
+        // The governor trims on top of the player's own values.
+        state.set_governor(Some(0.5), Some(0.75));
+        assert!((bits(&TEST_CROWD) - 0.4).abs() < 1e-6, "0.8 * 0.5");
+        assert!((bits(&TEST_CROWD_CAP) - 0.4).abs() < 1e-6, "cap 0.8 * 0.5");
+        assert!((bits(&TEST_TRAFFIC) - 0.9).abs() < 1e-6, "1.2 * 0.75");
+
+        // A boost attempt is clamped back to a no-op.
+        state.set_governor(Some(1.7), Some(-0.2));
+        assert!((bits(&TEST_CROWD) - 0.8).abs() < 1e-6);
+        assert!((bits(&TEST_TRAFFIC) - 0.0).abs() < 1e-6);
+
+        // NaN and full restore put the player's own values back alone.
+        state.set_governor(Some(f32::NAN), None);
+        assert!((bits(&TEST_CROWD) - 0.8).abs() < 1e-6);
+        assert!((bits(&TEST_TRAFFIC) - 1.2).abs() < 1e-6);
+
+        state.set_governor(None, None);
+        state.set_crowd(None);
+        state.set_traffic(None);
+        state.mark_hooked(false, false);
+    }
+
+    #[test]
+    fn the_governor_stays_inert_without_hooks() {
+        static TEST_CROWD_CAP: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+        static TEST_CROWD: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+        static TEST_TRAFFIC: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+        let state = PopulationState::new();
+        let bits = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Acquire));
+        state.set_hook_targets(&TEST_CROWD_CAP, &TEST_CROWD, &TEST_TRAFFIC);
+        state.set_governor(Some(0.4), Some(0.4));
+        // Hooks unavailable: nothing may scale, whatever the governor wants.
+        assert_eq!(bits(&TEST_CROWD), 1.0);
+        assert_eq!(bits(&TEST_CROWD_CAP), 1.0);
+        assert_eq!(bits(&TEST_TRAFFIC), 1.0);
+    }
 
     #[test]
     fn crowd_and_traffic_scales_clamp_safely() {

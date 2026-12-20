@@ -11274,7 +11274,7 @@ impl Host {
             texture: ID3D12Resource,
             state: D3D12_RESOURCE_STATES,
         }
-        // Keep the Arc pointer identity used by the batch index (vicecrycity #4404).
+        // Keep the Arc pointer identity used by the batch index (upstream #4404).
         fn find(
             seen: &mut Vec<Seen>,
             seen_idx: &mut FastMap<usize, usize>,

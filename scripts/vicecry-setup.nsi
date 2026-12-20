@@ -23,7 +23,7 @@ Unicode True
 !endif
 
 !define APP_NAME "ViceCry"
-!define PUBLISHER "upstream-oss"
+!define PUBLISHER "vortexalbania & VortexAI"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 

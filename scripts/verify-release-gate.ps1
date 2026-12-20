@@ -344,7 +344,7 @@ if ($Mode -eq 'Full') {
     }
 } elseif ($BenchScript -or $Virage) { throw '-BenchScript and -Virage require -Mode Full.' }
 
-# Run-Bench clears VICECRY_* and DARNER_* in the calling process. Restore them too.
+# Run-Bench clears VICECRY_* in the calling process. Restore them too.
 $settings = @{
     CARGO_TARGET_DIR = $TargetDir
     TEMP = Join-Path $TargetDir 'tmp'
@@ -366,7 +366,7 @@ if ($Mode -eq 'Full') {
 }
 $saved = @{}
 foreach ($name in $settings.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
-Get-ChildItem Env: | Where-Object Name -Match '^(ViceCry|DARNER)_' | ForEach-Object { $saved[$_.Name] = $_.Value }
+Get-ChildItem Env: | Where-Object Name -Match '^(ViceCry)_' | ForEach-Object { $saved[$_.Name] = $_.Value }
 Push-Location -LiteralPath $repo
 try {
     foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $settings[$name]) }
@@ -424,7 +424,7 @@ try {
     if ($Virage -and $comparisonExit -ne 0) { exit $comparisonExit }
 } finally {
     Pop-Location
-    Get-ChildItem Env: | Where-Object Name -Match '^(ViceCry|DARNER)_' | ForEach-Object {
+    Get-ChildItem Env: | Where-Object Name -Match '^(ViceCry)_' | ForEach-Object {
         if (-not $saved.ContainsKey($_.Name)) { [Environment]::SetEnvironmentVariable($_.Name, $null) }
     }
     foreach ($name in $saved.Keys) {

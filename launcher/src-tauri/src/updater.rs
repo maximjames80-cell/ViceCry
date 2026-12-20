@@ -970,7 +970,7 @@ mod tests {
             if attempts.len() == 1 {
                 return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
             }
-            let base = "https://github.com/upstream-oss/upstream-project/releases/download/v0.7.7";
+            let base = "https://github.com/maximjames80-cell/ViceCry/releases/download/v0.7.7";
             assert_eq!(info.asset_url, Some(format!("{base}/{ASSET_NAME}")));
             assert_eq!(info.checksums_url, Some(format!("{base}/{CHECKSUMS_NAME}")));
             assert!(allowed_update_url(info.asset_url.as_deref().unwrap()));
@@ -981,7 +981,7 @@ mod tests {
         .unwrap();
         assert_eq!(attempts, ["git.mirrorhost.example", "GitHub"]);
         assert_eq!(info.source, "GitHub");
-        assert_eq!(info.release_url, "https://github.com/upstream-oss/upstream-project/releases/tag/v0.7.7");
+        assert_eq!(info.release_url, "https://github.com/maximjames80-cell/ViceCry/releases/tag/v0.7.7");
         assert_eq!(info.latest_version, "0.7.7");
         assert_eq!(info.notes, "notes");
     }
@@ -1721,12 +1721,12 @@ mod tests {
     #[test]
     fn allowed_github_hosts_rejects_untrusted_urls() {
         assert!(allowed_update_url(
-            "https://github.com/upstream-oss/upstream-project/releases/download/v0.2.0/vicecry-win64.zip"
+            "https://github.com/maximjames80-cell/ViceCry/releases/download/v0.2.0/vicecry-win64.zip"
         ));
         assert!(allowed_update_url(
             "https://objects.githubusercontent.com/abc/vicecry-win64.zip"
         ));
-        assert!(!allowed_update_url("http://github.com/upstream-oss/upstream-project"));
+        assert!(!allowed_update_url("http://github.com/maximjames80-cell/ViceCry"));
         assert!(allowed_update_url(
             "https://git.mirrorhost.example/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
         ));
@@ -1746,7 +1746,7 @@ mod tests {
             ("v0.7.6", "14986", CHECKSUMS_NAME),
         ] {
             let original = url(&format!(
-                "https://git.mirrorhost.example/upstream/upstream-project/releases/download/{tag}/{name}"
+                "https://git.mirrorhost.example/upstream/ViceCry/releases/download/{tag}/{name}"
             ));
             let attachment = url(&format!(
                 "https://lucia.st/git/upstream/vicecry/{tag}/{id}/{name}"
@@ -1777,7 +1777,7 @@ mod tests {
     #[test]
     fn mirror_redirect_cannot_switch_host_release_or_file() {
         let previous = [url(
-            "https://git.mirrorhost.example/upstream/upstream-project/releases/download/v0.7.7/SHA256SUMS.txt",
+            "https://git.mirrorhost.example/upstream/ViceCry/releases/download/v0.7.7/SHA256SUMS.txt",
         )];
         for target in [
             "http://lucia.st/git/upstream/vicecry/v0.7.7/16108/SHA256SUMS.txt",
@@ -1798,7 +1798,7 @@ mod tests {
         for target in [
             "https://lucia.st/git/upstream/vicecry/v0.7.6/14986/SHA256SUMS.txt",
             "https://lucia.st/git/upstream/vicecry/v0.7.7/16105/vicecry-win64.zip",
-            "https://github.com/upstream-oss/upstream-project/releases/download/v0.7.7/SHA256SUMS.txt",
+            "https://github.com/maximjames80-cell/ViceCry/releases/download/v0.7.7/SHA256SUMS.txt",
         ] {
             assert!(!allowed_redirect(&previous, &url(target)), "{target}");
         }
@@ -1809,19 +1809,19 @@ mod tests {
         let attachment = url("https://lucia.st/git/upstream/vicecry/v0.7.7/16108/SHA256SUMS.txt");
         for original in [
             "https://git.mirrorhost.example/api/v1/repos/upstream/vicecry/releases/latest",
-            "https://github.com/upstream-oss/upstream-project/releases/download/v0.7.7/SHA256SUMS.txt",
+            "https://github.com/maximjames80-cell/ViceCry/releases/download/v0.7.7/SHA256SUMS.txt",
         ] {
             assert!(!allowed_redirect(&[url(original)], &attachment));
         }
         let mirror =
-            url("https://git.mirrorhost.example/upstream/upstream-project/releases/download/v0.7.7/SHA256SUMS.txt");
+            url("https://git.mirrorhost.example/upstream/ViceCry/releases/download/v0.7.7/SHA256SUMS.txt");
         assert!(!allowed_redirect(&[mirror.clone(), attachment], &mirror));
     }
 
     #[test]
     fn github_redirects_check_each_hop_and_stop_at_ten() {
         let github =
-            url("https://github.com/upstream-oss/upstream-project/releases/download/v0.7.7/vicecry-win64.zip");
+            url("https://github.com/maximjames80-cell/ViceCry/releases/download/v0.7.7/vicecry-win64.zip");
         let cdn = url("https://release-assets.githubusercontent.com/asset?sig=test");
         assert!(allowed_redirect(std::slice::from_ref(&github), &cdn));
         assert!(allowed_redirect(&vec![github.clone(); 10], &cdn));

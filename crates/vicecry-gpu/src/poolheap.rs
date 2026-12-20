@@ -874,7 +874,7 @@ fn try_layout(
     }
     let formats: Vec<_> = ones.iter().map(|o| o.desc.Format.0).collect();
     let mut shares = policy.sharing(&formats, &mut pages_of, &by_page, tiled);
-    // Issue #215 / vicecrycity #1816 (hasmangreg, ivorycrayon): two alias-pool members
+    // Issue #215 / upstream #1816 (hasmangreg, ivorycrayon): two alias-pool members
     // that share a console physical page usually overlap on only part of their bytes,
     // and the title reads retained bytes from the non-overlapping part even across an
     // UNDEFINED barrier. Allowing arbitrary host overlap overwrote those bytes and
@@ -1092,7 +1092,7 @@ fn try_layout(
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
-        // vicecrycity #3789 / #4650: the pool's members are the title's render targets and
+        // upstream #3789 / #4650: the pool's members are the title's render targets and
         // depth buffers. Left at WDDM's default priority on cards under 10 GiB, this heap
         // (about 0.5 GiB) is the first thing the system moves to PC memory when a new heap
         // needs room, and the wait for the card then stays at ~100 ms a frame (#4650:
@@ -1516,7 +1516,7 @@ fn alias_pool_high() -> bool {
 }
 
 /// Whether alias-pool host overlaps are bounded to each pair's common console bytes
-/// (`VICECRY_ALIAS_OVERLAP_LIMIT`: unset or anything but `0` is on; issue #215 / vicecrycity #1816).
+/// (`VICECRY_ALIAS_OVERLAP_LIMIT`: unset or anything but `0` is on; issue #215 / upstream #1816).
 fn alias_overlap_limit() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {

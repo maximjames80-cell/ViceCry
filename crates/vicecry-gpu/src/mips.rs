@@ -788,7 +788,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
             let h = shape.as_deref().and_then(Hosted::for_handle);
             // Pre-create the D3D12 host texture on `vicecry-mips-textures` immediately
             // while dstorage reads + detiles (5-20 ms head start) so Host::mips_send
-            // does not stall on D3D12MA::CreateResource (vicecrycity #3092).
+            // does not stall on D3D12MA::CreateResource (upstream #3092).
             // A drop has no reads to overlap. Queue only its mandatory
             // confirmation at issue time so it never needs two queue slots.
             if new.0 < new.1 && let Some(ref hosted) = h {
@@ -2883,7 +2883,7 @@ pub(crate) fn kept_bytes() -> u64 {
 }
 
 /// The store's look at the card's memory once per frame (`Host::mips_send`,
-/// vicecrycity #3035): avoids acquiring the global `MIPS` mutex on every split
+/// upstream #3035): avoids acquiring the global `MIPS` mutex on every split
 /// submission within the same frame. Check the pools at most once a frame,
 /// and only walk their heaps under memory pressure (the upstream fork PR #5691).
 ///

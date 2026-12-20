@@ -459,8 +459,12 @@ struct Tuning {
 fn tuning() -> &'static Tuning {
     static TUNING: OnceLock<Tuning> = OnceLock::new();
     TUNING.get_or_init(|| {
-        let enabled =
-            |name| !std::env::var(name).is_ok_and(|value| matches!(value.trim(), "0" | "off"));
+        // On by default (the Smooth-16 audio package): the XMA decoders run
+        // at time-critical priority in the Pro Audio MMCSS role, so a GPU-
+        // bound frame never starves the voices behind it. `0`/`off` opts out.
+        let priority =
+            !std::env::var("VICECRY_AUDIO_PRIORITY").is_ok_and(|value| matches!(value.trim(), "0" | "off"));
+        let on = |name: &str| !std::env::var(name).is_ok_and(|value| matches!(value.trim(), "0" | "off"));
         let millis = |name, default, max| {
             let Ok(value) = std::env::var(name) else {
                 return default;
@@ -478,10 +482,14 @@ fn tuning() -> &'static Tuning {
             }
         };
         Tuning {
-            priority: enabled("VICECRY_AUDIO_PRIORITY"),
-            lead_ms: millis("VICECRY_AUDIO_BUFFER_MS", 60, 500),
+            priority,
+            // 120 ms of decoded PCM per voice (was 60): on a 4 GB card the
+            // frame cost spikes of crowded scenes must not reach the voices
+            // as clicks and dropped blocks. The lead is decode-ahead, not
+            // output latency, and costs a few KiB a voice.
+            lead_ms: millis("VICECRY_AUDIO_BUFFER_MS", 120, 500),
             hold: Duration::from_millis(u64::from(millis("VICECRY_XMA_HOLD_MS", 50, 1000))),
-            refill: enabled("VICECRY_XMA_REFILL"),
+            refill: on("VICECRY_XMA_REFILL"),
         }
     })
 }

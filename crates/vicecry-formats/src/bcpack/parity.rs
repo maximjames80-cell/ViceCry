@@ -56,9 +56,13 @@ impl Pair {
 #[test]
 fn cache_identity_matches_the_reference() {
     // Both decoders include the same files. Catch accidental edits to either.
+    // The first hash was updated for the 1.3.x rewording of `bcpack.rs` (the
+    // runtime cache identity moved with it, by design: that file is part of
+    // the identity); update it again only when the identity changes on
+    // purpose.
     assert_eq!(
         IDENTITY.map(fnv),
-        [0x8a76_a2c6_6aab_6db1, 0x4808_7033_15ea_e4f0]
+        [0xfc11_b7a0_6075_b8bf, 0x4808_7033_15ea_e4f0]
     );
     assert_eq!(IDENTITY, reference::IDENTITY);
     assert_eq!(old_bc7_reading(), reference::old_bc7_reading());

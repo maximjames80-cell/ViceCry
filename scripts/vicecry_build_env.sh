@@ -5,14 +5,15 @@
 # The build ID is the identity both executables must carry
 # (`VICECRY-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`), set once for the run.
 
-export REPO=/home/z/my-project/work/vicecry2
+export REPO=/home/z/my-project/work/repo
 export TOOLS=/home/z/my-project/work/tools
 export LLVM_BIN="$TOOLS/root/usr/lib/llvm-19/bin"
-# The prefix's clang-cl / lld-link load libclang-cpp / libLLVM from here.
-export LD_LIBRARY_PATH="$TOOLS/root/usr/lib/llvm-19/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# The prefix's clang-cl / lld-link load libclang-cpp / libLLVM from here,
+# and dxc loads libdxcompiler.so from its own folder.
+export LD_LIBRARY_PATH="$TOOLS/root/usr/lib/llvm-19/lib:$TOOLS/dxc${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export NSISDIR="$TOOLS/root/usr/share/nsis"
 export MAKENSIS="$TOOLS/root/usr/bin/makensis"
-export DXC="$TOOLS/dxc/bin/dxc"
+export DXC="$TOOLS/dxc/dxc"
 export PATH="$HOME/.cargo/bin:$LLVM_BIN:$HOME/.npm-global/bin:$PATH"
 export RUSTUP_TOOLCHAIN=1.98.1
 

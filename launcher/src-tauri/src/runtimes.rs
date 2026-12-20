@@ -156,13 +156,17 @@ const PACKAGES: &[Package] = &[
             "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
         )],
     },
+    // NVIDIA Reflex 2 Frame Warp ships from this repository's own release
+    // tagged `latewarp-310.7`: the DLL (NVIDIA's nvngx_latewarp.dll 310.7,
+    // SHA-256 below) is uploaded there as a release asset, so the optional
+    // runtime comes from ViceCry's own releases and no third-party mirror.
     Package {
         id: "dlss-latewarp",
         title: "NVIDIA Reflex 2 Frame Warp 310.7",
         detail: "Reduces camera input latency on RTX cards (optional).",
         folder: "dlss",
         source: Source::Files {
-            base: "https://github.com/upstream-oss/upstream-project-runtimes/releases/download/latewarp-310.7",
+            base: "https://github.com/maximjames80-cell/ViceCry/releases/download/latewarp-310.7",
         },
         members: &[Member::new(
             "nvngx_latewarp.dll",

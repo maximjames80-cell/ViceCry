@@ -197,7 +197,7 @@ fn settings_write(io: &Mutex<bool>) -> Reply<MutexGuard<'_, bool>> {
     Ok(frozen)
 }
 
-// Adapted from pLexiiCoGrapher's upstream-oss/upstream-project#1394. Always take operations
+// Adapted from an upstream community contribution. Always take operations
 // first. While it is held, no update can freeze the launcher, so operations
 // that don't touch settings can release the second guard immediately.
 fn begin_operation<'a>(
@@ -727,11 +727,10 @@ async fn install_update(
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("releases", "https://github.com/upstream-oss/upstream-project/releases"),
+    ("releases", "https://github.com/maximjames80-cell/ViceCry/releases"),
     ("report-issue", diagnostics::ISSUE_URL),
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
-    ("kofi", "https://ko-fi.com/upstream"),
-    ("vicecrycity-releases", "https://github.com/vicecrycity/vicecry/releases"),
+    ("repo", "https://github.com/maximjames80-cell/ViceCry"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
 ];
 

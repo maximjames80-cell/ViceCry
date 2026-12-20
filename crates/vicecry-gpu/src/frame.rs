@@ -387,6 +387,11 @@ pub(crate) extern "system" fn wait(
     };
     if hr == S_OK {
         LAST[index].fetch_max(tick, Ordering::Relaxed);
+        // The origin tick is one title frame's period: the crowd governor's
+        // pace signal (smooth.rs). Zero cost when no sink is registered.
+        if kind == ORIGIN {
+            crate::smooth::record_origin_tick();
+        }
     }
     let wait_us = blocked.as_micros() as u64;
     crate::framewaits::slept(wait_us);

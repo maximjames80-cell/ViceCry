@@ -1215,7 +1215,7 @@ impl Lane {
     fn new(priority: i8, capacity: u16) -> Lane {
         let capacity = usize::from(capacity.max(2)) - 1;
         Lane {
-            // 4 priority classes: -1=Low(0), 0=Normal(1), 1=High(2), 2=Realtime(3) (vicecrycity #4014).
+            // 4 priority classes: -1=Low(0), 0=Normal(1), 1=High(2), 2=Realtime(3) (upstream #4014).
             class: priority.clamp(-1, 2).wrapping_add(1) as usize,
             capacity,
             clock: 0,

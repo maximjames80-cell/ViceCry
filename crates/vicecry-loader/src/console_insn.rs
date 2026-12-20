@@ -433,7 +433,7 @@ impl Regions {
     }
 }
 
-/// How many reads of an `Answers` slot before re-checking Windows (vicecrycity #4362).
+/// How many reads of an `Answers` slot before re-checking Windows (upstream #4362).
 const ANSWER_USES: u32 = 4096;
 
 /// Answers Windows gave a thread about the page after an instruction's: the

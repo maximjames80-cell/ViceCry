@@ -559,6 +559,23 @@ fn build_for_adapter(
         if std::env::var_os("VICECRY_HOST_RAM_FLOOR_MB").is_none() {
             child.env("VICECRY_HOST_RAM_FLOOR_MB", "512");
         }
+        // The Smooth-16 audio package: time-critical XMA decoder threads in
+        // the Pro Audio role, with 120 ms of decoded PCM ahead per voice, so
+        // sounds and dialogues ride out the frame-cost spikes of crowded
+        // scenes without clicks or dropped blocks. Hand-set values win.
+        if std::env::var_os("VICECRY_AUDIO_PRIORITY").is_none() {
+            child.env("VICECRY_AUDIO_PRIORITY", "1");
+        }
+        if std::env::var_os("VICECRY_AUDIO_BUFFER_MS").is_none() {
+            child.env("VICECRY_AUDIO_BUFFER_MS", "120");
+        }
+        // The Smooth-16 crowd governor: when a crowded scene still outruns
+        // the 16 FPS pace, ambient crowd and traffic density yield in steps
+        // until the pace holds, and return when headroom does. A hand-set
+        // 0 turns it off; the core also runs it without this hint.
+        if std::env::var_os("VICECRY_ADAPTIVE_CROWD").is_none() {
+            child.env("VICECRY_ADAPTIVE_CROWD", "1");
+        }
     }
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);

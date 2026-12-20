@@ -3539,7 +3539,7 @@ fn install_population_group(
 }
 
 /// Detours the title's population density getters in the image at `base` so
-/// the crowd and traffic density sliders adjust ambient spawns live (vicecrycity #2563).
+/// the crowd and traffic density sliders adjust ambient spawns live (upstream #2563).
 pub fn population(blake3_hex: &str, base: usize) {
     let Some(p) = vicecry_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
         tracing::warn!("hook: none for this build (population): crowd/traffic sliders do nothing");

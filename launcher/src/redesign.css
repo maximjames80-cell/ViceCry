@@ -176,9 +176,9 @@
   background: #4641d9;
   color: white;
 }
-.top .rail-link.kofi {
-  background: #72a4f2;
-  color: #202020;
+.top .rail-link.repo {
+  background: #24292f;
+  color: #ffffff;
 }
 .top .rail-link > * {
   transform: skewX(12deg);

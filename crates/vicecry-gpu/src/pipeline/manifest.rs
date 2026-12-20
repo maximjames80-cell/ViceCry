@@ -4,7 +4,7 @@
 //! (`super::make`, `Pending::make`) without translating its shaders or
 //! describing its host pipeline (`HostPipeline::new`) to learn that name.
 //!
-//! Ported from the upstream fork (`gamingwithhomie69/vicecrycity` `pipeline/manifest.rs`,
+//! Ported from an upstream fork's `pipeline/manifest.rs` (
 //! GPL-3.0-or-later) and adapted to VICECRY's shader-cache identity and runtime
 //! switches. Per-identity storage adapted from wh0am-i
 //! (upstream#1314).

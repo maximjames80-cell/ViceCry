@@ -3,7 +3,7 @@
 Copies a GitHub release of ViceCry to the git.mirrorhost.example mirror (Forgejo), which the launcher's updater uses when GitHub is down.
 
 .DESCRIPTION
-Pushes main and all tags to https://git.mirrorhost.example/upstream/upstream-project, creates the release for -Tag with the
+Pushes main and all tags to https://git.mirrorhost.example/maximjames80-cell/ViceCry, creates the release for -Tag with the
 GitHub release's title and notes (unless it exists), and uploads vicecry-win64.zip and SHA256SUMS.txt
 from -Dist. VICECRY-Setup.exe and vicecry-linux-x86_64.tar.gz are included when listed in SHA256SUMS.txt.
 Each artifact is checked against its own checksum before anything is uploaded.
@@ -23,7 +23,7 @@ param(
     [Parameter(Mandatory)][string]$Tag,
     [string]$Dist = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'),
     [string]$TokenFile = '',
-    [string]$Owner = 'upstream',
+    [string]$Owner = 'maximjames80-cell',
     [string]$Repo = 'vicecry',
     [switch]$CheckAssets
 )
@@ -60,7 +60,7 @@ $api = "https://git.mirrorhost.example/api/v1/repos/$Owner/$Repo"
 $root = Split-Path -Parent $PSScriptRoot
 
 # Validate the source release before making any change on the mirror.
-$ghJson = gh release view $Tag -R upstream-oss/upstream-project --json tagName,name,body
+$ghJson = gh release view $Tag -R maximjames80-cell/ViceCry --json tagName,name,body
 if ($LASTEXITCODE -ne 0 -or -not $ghJson) {
     throw "Could not read the GitHub release $Tag (gh exit $LASTEXITCODE)."
 }

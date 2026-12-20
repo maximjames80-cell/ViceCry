@@ -22,9 +22,13 @@ REPO = Path(__file__).resolve().parent.parent
 DOWNLOAD = Path("/home/z/my-project/download")
 STAGE = Path("/home/z/my-project/work/release-stage")
 PAYLOAD_NAME = "vicecry-win64"
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 BUILD_ID = os.environ["VICECRY_BUILD_ID"]
 BUILD_ID_RE = re.compile(rb"VICECRY-BUILD-ID:([0-9a-f]{12}-\d{14});")
+# The embedded translation manifest's markers. Without them the runtime
+# reports "missing or invalid manifest", drops the per-profile cache identity
+# and every shader warm re-translates the whole corpus from zero.
+MANIFEST_MARKERS = (b"profile nvidia ", b"profile amd ", b"programs ")
 SHADER_RE = re.compile(r"^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)$")
 
 
@@ -68,6 +72,14 @@ def main() -> None:
 
     require_build_id("vicecry.exe", runtime_exe)
     require_build_id("vicecry-launcher.exe", launcher_exe)
+    missing = [m for m in MANIFEST_MARKERS if m not in runtime_exe.read_bytes()]
+    if missing:
+        raise SystemExit(
+            "vicecry.exe does not embed the translation manifest "
+            f"(missing {b', '.join(missing).decode()}); the shader cache would "
+            "rebuild from zero on every warm. Regenerate with "
+            "REGEN_TABLE=1 cargo test -p vicecry-shader --test regen_table."
+        )
     stamp = version_stamp.read_text()
     if f'"version": "{VERSION}"' not in stamp or f'"build_id": "{BUILD_ID}"' not in stamp:
         raise SystemExit(f"version.json does not match this build:\n{stamp}")
@@ -115,6 +127,8 @@ def main() -> None:
                 raise SystemExit(f"The zip is missing {required}")
         exe_bytes = z.read("vicecry.exe")
         launcher_bytes = z.read("vicecry-launcher.exe")
+        if any(m not in exe_bytes for m in MANIFEST_MARKERS):
+            raise SystemExit("Zipped vicecry.exe lacks the embedded translation manifest")
         for label, blob in (("vicecry.exe", exe_bytes), ("vicecry-launcher.exe", launcher_bytes)):
             ids = sorted(set(BUILD_ID_RE.findall(blob)))
             if ids != [BUILD_ID.encode()]:

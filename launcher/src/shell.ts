@@ -1003,9 +1003,9 @@ function mountShell(): void {
             <span class="rail-link-icon">${icons.fluxer}</span>
             <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('ViceCry community')}</small></span>
           </button>
-          <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" aria-label="${tx('Support ViceCry')}" title="${tx('Support ViceCry on Ko-fi')}">
-            <span class="rail-link-icon">${icons.kofi}</span>
-            <span class="rail-link-text"><strong>${tx('Support ViceCry')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
+          <button type="button" class="rail-link repo" data-action="open-link" data-link="repo" aria-label="${tx('Open the ViceCry repository')}" title="${tx('Open the ViceCry repository on GitHub')}">
+            <span class="rail-link-icon">${icons.github}</span>
+            <span class="rail-link-text"><strong>GitHub</strong><small>${tx('ViceCry repository')}</small></span>
           </button>
         </div>
       </header>

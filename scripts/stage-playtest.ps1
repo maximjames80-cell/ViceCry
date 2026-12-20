@@ -238,7 +238,7 @@ def run_process(folder, cmd, kind):
     require(job.value, "cannot create process job")
     proc = thread = None
     try:
-        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("VICECRY_", "DARNER_"))}
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("VICECRY_"))}
         for key, val in cmd["env"].items():
             if val is None:
                 env.pop(key, None)

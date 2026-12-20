@@ -1,10 +1,29 @@
 # Changelog
 
-## ViceCry 1.3.0 - The vodka 0.8.1 upgrade, the redesigned launcher and Smooth 16
+## ViceCry 1.3.1 - The shader cache identity fix
+
+**Install this if GTA 6 did not start after preparing shaders.** The 1.3.0 build shipped a broken embedded translation table: the rebrand regeneration described for 1.2.0 was written as a gated test but never actually applied to the packaged binary, so every `vicecry.exe` silently embedded an empty table and the runtime logged `shader cache: translation identity ... reason="missing or invalid manifest"`. With the per-profile cache identity dropped, every Prepare Shaders run re-translated the entire corpus from zero — 26,439 shaders, tens of minutes on a laptop, with the game launch parked behind it. A run that was interrupted or closed never reached the game at all, which read as "GTA 6 does not start".
+
+### Core
+
+- **The release translation table is actually regenerated now**: sources digest `421e4663…` for this tree, the `LARP_*` managed-switch names rewritten to `VICECRY_*` inside the settings blobs, per-profile signatures re-signed, and the blake3 table checksum rebuilt over the shipped 25,904-row digest columns. The runtime selects the matching vendor profile again (on an RTX card: the `nvidia` profile, signature `b259499a…`), the output-keyed cache path is active, and warmed shaders persist across future translator updates instead of being thrown away.
+- **One more full warm after installing this build, then it sticks**: cache entries are keyed by the translator source fingerprint, which changes with every rebuild by design. The 1.3.0 run's half-finished cache therefore does not carry over, but from this release on the active vendor profile keys entries by the verified translation table's output digests, so future ViceCry updates reuse the warmed shaders instead of discarding them.
+- The memory-pressure throttling seen as alternating `COMPILE_LIMIT ram 2 / none 0` log lines is unchanged and correct: it is the 2-slot guard against physical RAM exhaustion while the large ray-tracing compute shaders compile, not a stall. On a 13 GB machine the tail of the corpus stays slower by design.
+
+### Build and release gates
+
+- `crates/vicecry-shader/build.rs` now fails the build instead of warning when the translation table cannot be read for a release configuration; dev builds keep the source-keys fallback.
+- `scripts/package_vicecry_release.py` refuses to package or ship a `vicecry.exe` that does not embed the translation manifest, so this class of regression cannot reach a release silently again.
+
+### Launcher
+
+- Version 1.3.1 across the core, the launcher and `version.json`; one unified `VICECRY-BUILD-ID:5d1c9f2a44e8-20261219180600;`.
+
+## ViceCry 1.3.0 - The upstream 0.8.1 core upgrade, the redesigned launcher and Smooth 16
 
 **Upgrade from any earlier ViceCry.** This is the first ViceCry release whose `vicecry.exe` actually carries the restored upstream core: the v1.2.0 package described the restoration, but the binary inside it was still built from an outdated unrelated fork, so `prepare-shaders` did not exist and shader preparing never started outside Balanced. 1.3.0 ships the real 0.8.1-line core with ViceCry's low-VRAM extensions, pairs it with the redesigned single-window launcher, and adds a first-run performance profile tuned for 4 GB cards.
 
-### Core (vodka 0.8.1 line, rebranded and extended)
+### Core (0.8.1 line, rebranded and extended)
 
 - **`prepare-shaders` in every mode, with capability detection.** The core knows `prepare-shaders` (`--console`, `--prepare-mode fast|balanced|full`, `--pipelines`, `--jobs`), and the launcher runs preparation no matter which quality preset is active. A core that does not know the subcommand is detected (`unrecognized subcommand`) and answered with the update path instead of a dead end.
 - **The 0.8.0/0.8.1 CPU and VRAM pass**: parallel subrender lighting and post-pass splits, per-block descriptor RwLocks instead of one global mutex, warm startup pipeline workers, 40,000-record draw pool with thread-local overflow, VRAM-aware copy-slab retirement, 2 MiB ray-tracing slabs, batched unmapped-texture eviction against stale texture flashes, absolute frame-cap deadlines with flip pacing, adaptive Reflex pausing when CPU-bound, and AMD RDNA 4 ray-query guards.
@@ -308,7 +327,7 @@ The v0.7.2 launcher includes `.cbvs`, `.srvs`, `.tsrvs` and `.tuavs` in future u
 - Guide first-run setup through folder checks, save imports and shader preparation. See what still needs attention on Play, search Settings and check conflicting bindings. The redesigned launcher is available in all 12 languages.
 - Check your PC and installed components in System. Preview save slots before importing, back up saves and restore a previous backup from Saves.
 - Filter Logs, see recovery steps on Play after a crash and review diagnostics with private details redacted locally.
-- Add a Quick Play desktop shortcut, remember window placement between launches and open Fluxer and Ko-fi from the sidebar.
+- Add a Quick Play desktop shortcut, remember window placement between launches and open Fluxer and GitHub from the sidebar.
 - Share the Windows Tauri launcher with an optional native Linux preview. Platform adapters handle paths, setup and launching through Proton or Wine. Tk remains the default on Linux. In archives that include the preview, run `./vicecry-launcher-native` to try it. Adapted from [dim-ghub](https://github.com/upstream/pull/1820).
 - Guard the launcher's Update action while another operation is running. Keep a `last-run.log` when Proton drops console output. Override the log path with `VICECRY_LOG_FILE`. Thanks to YusufDemirtasGit for the [updater](https://github.com/upstream/pull/1898) and [Proton logging](https://github.com/upstream/pull/1890) changes.
 - Reuse the warm pipeline list after changing the frame rate cap or memory logging. Thanks to [sanleesam](https://github.com/upstream/pull/1873).
@@ -821,8 +840,8 @@ Drop-in update over `v0.4.13` with **zero shader-cache or PSO-cache invalidation
 ## 0.4.8 — Borderless Letterboxing on 16:10 & Ultrawide, Community & Support Links
 
 - **Borderless fullscreen keeps the picture's shape (PR #22 by @SixEyedVixen):** on monitors that are not 16:9 (16:10 such as 2560x1600 or 1920x1200, ultrawide such as 3440x1440), borderless mode no longer stretches the 16:9 picture. The game window is sized to the picture and centred, with black bars over the rest of the monitor; the bars hide when the game is minimized and follow the window to another monitor or after a display or scaling change. 16:9 monitors behave as before. `VICECRY_BORDERLESS_STRETCH=1` brings back the stretched picture. Not applied under Wine.
-- **Launcher:** new **Join Fluxer** (VICECRY community server) and **Support VICECRY** (Ko-fi) buttons at the bottom of the sidebar, above the version card. They open in your default browser.
-- **README:** links to the [VICECRY Fluxer server](https://fluxer.gg/KWtkSeP9) and [Ko-fi](https://ko-fi.com/upstream).
+- **Launcher:** new **Join Fluxer** (VICECRY community server) and **GitHub** (source repository) buttons at the bottom of the sidebar, above the version card. They open in your default browser.
+- **README:** links to the [VICECRY Fluxer server](https://fluxer.gg/KWtkSeP9) and the [GitHub repository](https://github.com/maximjames80-cell/ViceCry).
 
 ## 0.4.7 — AMD RX 9070 XT `amdxc64.dll` Crash Fix, Async Opus/DSP Audio Crackling Cure, O(1) XMA Cursor & Fixed Launcher Crash Log Reader
 
