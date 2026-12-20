@@ -1642,7 +1642,11 @@ fn kind(index: usize) -> u32 {
 impl Device {
     fn new(index: usize) -> Device {
         let mut id = [0; 32];
-        id[..4].copy_from_slice(b"vicecry");
+        // `id` is a NUL-terminated ASCII device id the title reads as an
+        // opaque string: the brand tag must fit the buffer it is written to
+        // (writing the 7-byte tag into a 4-byte window panicked on
+        // title-main and aborted the title before it could start).
+        id[..7].copy_from_slice(b"vicecry");
         id[31] = index as u8 + 1;
         let info = DeviceInfo {
             size: size_of::<DeviceInfo>() as u32,
@@ -3041,4 +3045,29 @@ mod sdl_switch_tests {
             assert!(sdl_allowed(on), "{on:?} skips SDL");
         }
     }
+}
+
+#[cfg(test)]
+mod device_id_tests {
+    use super::{Device, KEYBOARD, PAD};
+
+    /// The device id buffer must hold the full brand tag without panicking:
+    /// the old 4-byte write of the 7-byte tag aborted the title on
+    /// `title-main` (panic in a cannot-unwind context, exit 0xC0000409).
+    #[test]
+    fn device_id_holds_the_full_tag_and_device_index() {
+        for index in [0usize, 1, 2, 3, PADS_MAX, PAD, KEYBOARD] {
+            let device = Device::new(index);
+            let id = &device.info.id;
+            assert_eq!(&id[..7], b"vicecry");
+            assert_eq!(&id[7..31], &[0; 24]);
+            assert_eq!(id[31], index as u8 + 1);
+            assert_eq!(device.info.root_id, *id);
+            // The id stays a NUL-terminated ASCII string.
+            let nul = id.iter().position(|&byte| byte == 0).expect("terminated");
+            assert_eq!(&id[..nul], b"vicecry");
+        }
+    }
+
+    const PADS_MAX: usize = 4;
 }

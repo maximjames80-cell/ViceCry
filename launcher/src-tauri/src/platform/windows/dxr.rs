@@ -622,7 +622,7 @@ mod tests {
         assert!(!backup.restored(r"D:\ViceCry\vicecry.exe", &missing));
 
         let mut info = zeroed::<Profile>();
-        info.name[..4].copy_from_slice(&"vicecry".encode_utf16().collect::<Vec<_>>());
+        info.name[..7].copy_from_slice(&"vicecry".encode_utf16().collect::<Vec<_>>());
         info.applications = 1;
         let read = app_profile(Ok(&info), false, on, || Metadata::Agrees, true);
         let Drs::Profile(profile) = &read else { panic!("{read:?}") };
