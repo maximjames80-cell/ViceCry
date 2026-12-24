@@ -57,12 +57,12 @@ The launcher's **VRAM limit** (Settings → Advanced → Memory) names the most 
 
 A budgeted run keeps its quality. Where the budget is tight the launcher adds the **stability package** (budgets of 4 GB and below), all of it quality-neutral:
 
-- **Adaptive texture-job limits, matched DirectStorage priority, upload-tail reuse and striped sweeps** — the memory churn is smoother, not smaller;
-- **Texture-at-cache and early-depth recovery** — fewer per-frame surprises;
+- **Adaptive texture-job limits (`VICECRY_ADAPTIVE_MIP_LIMITS=1`), upload-tail reuse (`VICECRY_UPLOAD_TAILS=1`) and striped sweeps (`VICECRY_STRIPED_SWEEP=1`)** — the memory churn is smoother, not smaller; `VICECRY_RECORD_PRIORITY` remains opt-in;
+- **Texture-at-cache (`VICECRY_TEXTURE_AT_CACHE=1`) and early-depth recovery** — fewer per-frame surprises;
 - **`VICECRY_ANISO=8`** — an 8x *minimum* anisotropic sample count on the samplers the title already makes anisotropic, so ground detail, decals and fence lines stop shimmering at the budget's smaller internal scene. Point, bilinear and comparison samplers are untouched, a higher title value stays, and a hand-set `VICECRY_ANISO` wins over the launcher's.
-- **`VICECRY_HOST_RAM_FLOOR_MB=512`** — when free system RAM dips under the floor, new *optional* host copies wait, keeping Windows out of the pagefile during crowded scenes.
+- **`VICECRY_HOST_RAM_FLOOR_MB=512`** — when free system RAM or Windows commit headroom dips under the floor, new *optional* host copies wait, keeping Windows out of the pagefile during crowded scenes.
 
-Everything here is memory- and presentation-side; texture detail, lighting, shadows, crowd and traffic density are never touched.
+Texture detail, lighting and shadows are never touched. On capped runs at 33 FPS or slower (such as Smooth 16), the crowd governor (`VICECRY_ADAPTIVE_CROWD=1`, opt out with `0`) may temporarily step down ambient crowd and traffic density when a scene outruns the frame pace and restores them as headroom returns.
 
 ### Smooth 16 — the steady frame profile for 4 GB cards
 

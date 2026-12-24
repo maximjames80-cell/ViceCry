@@ -165,12 +165,16 @@ export interface UpdateInfo {
   currentVersion: string
   latestVersion: string
   updateAvailable: boolean
+  tag?: string
   releaseName: string
   releaseUrl: string
   notes: string
   assetUrl: string | null
   assetSize: number | null
+  setupUrl?: string | null
+  setupSize?: number | null
   checksumsUrl: string | null
+  installMode?: 'installer' | 'portable'
   source?: string
 }
 

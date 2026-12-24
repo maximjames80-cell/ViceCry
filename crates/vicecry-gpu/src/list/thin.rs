@@ -65,21 +65,28 @@ fn chunk() -> usize {
 /// more share the last.
 const MOST_THREADS: usize = 32;
 
-/// Whether list calls are only written down (`VICECRY_DEFER_LISTS=1`, with a
-/// host device).
+/// Parses `VICECRY_DEFER_LISTS`: `None` disables deferred lists,
+/// `Some(false)` forces our translator threads on, and `Some(true)` selects
+/// adaptive `auto` mode (the default when unset or empty).
+fn parse_mode(raw: Option<&str>) -> Option<bool> {
+    let normalized = raw.map(|v| v.trim().to_ascii_lowercase());
+    match normalized.as_deref() {
+        Some("0" | "off" | "false" | "no") => None,
+        Some("1" | "on" | "true" | "yes") => Some(false),
+        None | Some("" | "auto") => Some(true),
+        _ => Some(true),
+    }
+}
+
+/// Whether list calls are only written down (`VICECRY_DEFER_LISTS`, defaulting
+/// to `auto` when unset; `0`/`off` disables, `1`/`on`/`true` forces on).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = std::env::var("VICECRY_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
-        let auto = asked.as_deref() == Some("auto");
-        // Default ON in ViceCry (benchmarked +6.8% city FPS, 100% GPU util); opt out via `VICECRY_DEFER_LISTS=0`/`off`.
-        let enabled = match asked.as_deref() {
-            Some("0" | "off" | "false" | "no") => false,
-            _ => true,
-        };
-        if !enabled {
+        let asked = std::env::var("VICECRY_DEFER_LISTS").ok();
+        let Some(auto) = parse_mode(asked.as_deref()) else {
             return false;
-        }
+        };
         // Asked for but no host device yet: said, so a tester does not take a run without it
         // for one with it (jfm1894 on #3863; every caller today comes after the device).
         if crate::host::host().is_none() {
@@ -5395,6 +5402,19 @@ mod upload_tests {
             let (calls, closed) = super::translate(back_this, &stream, &recording);
             assert_eq!(calls, 1);
             assert!(!closed);
+        }
+    }
+
+    #[test]
+    fn defer_lists_defaults_to_auto_and_respects_overrides() {
+        for auto in [None, Some(""), Some("  "), Some("auto"), Some("AUTO"), Some(" Auto ")] {
+            assert_eq!(super::parse_mode(auto), Some(true), "expected auto for {auto:?}");
+        }
+        for forced in [Some("1"), Some("on"), Some("ON"), Some("true"), Some("True"), Some("yes")] {
+            assert_eq!(super::parse_mode(forced), Some(false), "expected forced on for {forced:?}");
+        }
+        for off in [Some("0"), Some("off"), Some("OFF"), Some("false"), Some("False"), Some("no")] {
+            assert_eq!(super::parse_mode(off), None, "expected off for {off:?}");
         }
     }
 }

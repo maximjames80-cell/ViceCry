@@ -52,7 +52,7 @@ impl Source {
     fn name(self) -> &'static str {
         match self {
             Source::GitHub => "GitHub",
-            Source::Mirror => "GitHub retry",
+            Source::Mirror => "GitHub Web",
         }
     }
 
@@ -71,8 +71,47 @@ impl Source {
     }
 }
 pub const ASSET_NAME: &str = "vicecry-win64.zip";
+pub const SETUP_ASSET_NAME: &str = "ViceCrySetup.exe";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Detects whether this launcher was installed via `ViceCrySetup.exe` (NSIS)
+/// or extracted from the portable `vicecry-win64.zip` archive.
+pub(crate) fn detect_install_mode_in(dir: &Path) -> &'static str {
+    if dir.join("Uninstall.exe").is_file() {
+        "installer"
+    } else {
+        "portable"
+    }
+}
+
+pub(crate) fn detect_install_mode() -> &'static str {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(detect_install_mode_in))
+        .unwrap_or("portable")
+}
+
+/// Selects the preferred release artifact for an install mode. Forward updates
+/// on NSIS-installed setups prefer `ViceCrySetup.exe` when published, falling
+/// back cleanly to the verified portable ZIP. Rollbacks always use the ZIP.
+fn select_artifact<'a>(info: &'a UpdateInfo, rollback: bool) -> (&'static str, Option<&'a str>, Option<u64>) {
+    if !rollback && info.install_mode == "installer" && info.setup_url.is_some() {
+        (SETUP_ASSET_NAME, info.setup_url.as_deref(), info.setup_size)
+    } else {
+        (ASSET_NAME, info.asset_url.as_deref(), info.asset_size)
+    }
+}
+
+/// Builds NSIS silent-update arguments. `/D=<dir>` must be the final, unquoted
+/// argument per NSIS command-line rules.
+fn nsis_silent_args(install_dir: &Path) -> Vec<String> {
+    vec![
+        "/S".to_owned(),
+        "/RELAUNCH".to_owned(),
+        format!("/D={}", install_dir.display()),
+    ]
+}
 
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
@@ -83,13 +122,19 @@ pub struct UpdateInfo {
     pub current_version: String,
     pub latest_version: String,
     pub update_available: bool,
+    /// Exact release tag on GitHub (e.g. `v1.3.1` or `ViceCry1.3.0`).
+    pub tag: String,
     pub release_name: String,
     pub release_url: String,
     pub notes: String,
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
+    pub setup_url: Option<String>,
+    pub setup_size: Option<u64>,
     pub checksums_url: Option<String>,
-    /// Which release host this came from ("GitHub" or "GitHub retry").
+    /// `"installer"` when installed via `ViceCrySetup.exe`, otherwise `"portable"`.
+    pub install_mode: String,
+    /// Which release host this came from ("GitHub" or "GitHub Web").
     pub source: String,
 }
 
@@ -270,7 +315,7 @@ fn release_source(url: &Url) -> Option<Source> {
         | "objects.githubusercontent.com"
         | "release-assets.githubusercontent.com"
         | "uploads.github.com" => Some(Source::GitHub),
-        "git.mirrorhost.example" => Some(Source::Mirror),
+        // Only genuine GitHub release hosts are permitted.
         _ => None,
     }
 }
@@ -420,16 +465,15 @@ fn retry_interrupted_get_with<T, E: std::error::Error + 'static>(
     }
 }
 
-fn download_verified_zip(
+fn download_verified_asset(
     app: &AppHandle,
     client: &Client,
     info: &UpdateInfo,
+    asset_name: &str,
+    asset_url: &str,
+    expected_size: Option<u64>,
     dir: &Path,
 ) -> Result<NamedTempFile> {
-    let asset_url = info
-        .asset_url
-        .as_deref()
-        .context("Release is missing vicecry-win64.zip")?;
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -449,7 +493,7 @@ fn download_verified_zip(
         "checking",
         format!("Fetching checksums for v{}…", info.latest_version),
         0,
-        info.asset_size,
+        expected_size,
     );
     let sums_resp = retry_interrupted_get(|| client.get(checksums_url).send())
         .context("Downloading SHA256SUMS.txt")?;
@@ -459,15 +503,15 @@ fn download_verified_zip(
         sums_resp.status()
     );
     let sums_text = history::response_text(sums_resp, 64 * 1024).context("Reading SHA256SUMS.txt")?;
-    let expected_hash = parse_checksum(&sums_text, ASSET_NAME)
-        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {ASSET_NAME}"))?;
+    let expected_hash = parse_checksum(&sums_text, asset_name)
+        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {asset_name}"))?;
 
     emit_progress(
         app,
         "downloading",
         format!("Downloading ViceCry v{}…", info.latest_version),
         0,
-        info.asset_size,
+        expected_size,
     );
     let mut response = retry_interrupted_get(|| client.get(asset_url).send())
         .context("Downloading vicecry-win64.zip")?;
@@ -477,7 +521,7 @@ fn download_verified_zip(
         response.status()
     );
     ensure!(allowed_response_url(response.url()), "Unexpected download host");
-    let total = response.content_length().or(info.asset_size);
+    let total = response.content_length().or(expected_size);
     if let Some(len) = total {
         ensure!(len <= MAX_RELEASE_ZIP, "Update archive exceeds size limit");
     }
@@ -492,18 +536,18 @@ fn download_verified_zip(
     loop {
         let n = response
             .read(&mut buffer)
-            .context("Reading update archive")?;
+            .context("Reading update download")?;
         if n == 0 {
             break;
         }
         downloaded += n as u64;
         ensure!(
             downloaded <= MAX_RELEASE_ZIP,
-            "Update archive exceeded size limit"
+            "Update download exceeded size limit"
         );
         hasher.update(&buffer[..n]);
         temp.write_all(&buffer[..n])
-            .context("Writing update archive")?;
+            .context("Writing update download")?;
         if last_emit.elapsed() >= Duration::from_millis(100) {
             emit_progress(
                 app,
@@ -515,10 +559,10 @@ fn download_verified_zip(
             last_emit = Instant::now();
         }
     }
-    if let Some(expected) = info.asset_size {
+    if let Some(expected) = expected_size {
         ensure!(downloaded == expected, "Release size differs from the published metadata");
     }
-    temp.flush().context("Flushing update archive")?;
+    temp.flush().context("Flushing update download")?;
     temp.as_file_mut().seek(SeekFrom::Start(0))?;
 
     emit_progress(
@@ -528,17 +572,22 @@ fn download_verified_zip(
         downloaded,
         total,
     );
-    verify_checksum(hasher, &expected_hash)?;
+    verify_checksum_for(hasher, &expected_hash, asset_name)?;
     Ok(temp)
 }
 
-fn verify_checksum(hasher: Sha256, expected_hash: &str) -> Result<()> {
+fn verify_checksum_for(hasher: Sha256, expected_hash: &str, name: &str) -> Result<()> {
     let actual_hash = format!("{:x}", hasher.finalize());
     ensure!(
         actual_hash.eq_ignore_ascii_case(expected_hash),
-        "SHA-256 mismatch for {ASSET_NAME}: expected {expected_hash}, got {actual_hash}"
+        "SHA-256 mismatch for {name}: expected {expected_hash}, got {actual_hash}"
     );
     Ok(())
+}
+
+#[cfg(test)]
+fn verify_checksum(hasher: Sha256, expected_hash: &str) -> Result<()> {
+    verify_checksum_for(hasher, expected_hash, ASSET_NAME)
 }
 
 // Restrict shader-pack extraction to an explicit safe allowlist of current and
@@ -855,36 +904,39 @@ fn download_with_fallback<T>(
 ) -> Result<(UpdateInfo, T)> {
     match download(&info) {
         Ok(package) => Ok((info, package)),
-        // GitHub answered the check but the download failed: take the same
-        // version from the mirror, verified against the mirror's checksums.
+        // GitHub API answered the check but the download failed: resolve the
+        // same tag through GitHub Web releases and verify against its checksums.
         Err(github) if info.source == Source::GitHub.name() => {
-            let mirror = history::release(Source::Mirror, Some(&format!("v{}", info.latest_version))).map_err(|e| {
-                anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
+            let web = history::release(Source::Mirror, Some(&info.tag)).map_err(|e| {
+                anyhow!("Download from GitHub failed ({github:#}); GitHub Web fallback failed ({e:#})")
             })?;
             ensure!(
-                mirror.latest_version == info.latest_version,
-                "Download from GitHub failed ({github:#}); the mirror does not have v{} yet",
+                web.latest_version == info.latest_version,
+                "Download from GitHub failed ({github:#}); GitHub Web returned {} instead of {}",
+                web.latest_version,
                 info.latest_version
             );
-            let package = download(&mirror)
-                .with_context(|| format!("GitHub download failed ({github:#}), then mirror download failed"))?;
-            Ok((mirror, package))
+            let package = download(&web)
+                .with_context(|| format!("GitHub download failed ({github:#}), then GitHub Web download failed"))?;
+            Ok((web, package))
         }
-        // A rate-limited GitHub API can still leave release downloads
-        // available. Use GitHub's checksums and discard the mirror's size.
-        Err(mirror) if info.source == Source::Mirror.name() => {
+        // GitHub Web answered the check (e.g. REST API rate-limited): retry
+        // direct release download URLs with fresh SHA-256 verification.
+        Err(web) if info.source == Source::Mirror.name() => {
             let page = Source::GitHub.page();
-            let tag = format!("v{}", info.latest_version);
+            let tag = info.tag.clone();
             let github = UpdateInfo {
                 asset_url: Some(format!("{page}/download/{tag}/{ASSET_NAME}")),
                 asset_size: None,
+                setup_url: info.setup_url.as_ref().map(|_| format!("{page}/download/{tag}/{SETUP_ASSET_NAME}")),
+                setup_size: None,
                 checksums_url: Some(format!("{page}/download/{tag}/{CHECKSUMS_NAME}")),
                 release_url: format!("{page}/tag/{tag}"),
                 source: Source::GitHub.name().to_owned(),
                 ..info
             };
             let package = download(&github)
-                .with_context(|| format!("Retry download failed ({mirror:#}), then GitHub download failed"))?;
+                .with_context(|| format!("GitHub Web download failed ({web:#}), then GitHub download failed"))?;
             Ok((github, package))
         }
         Err(error) => Err(error),
@@ -911,8 +963,63 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     let install_dir = target.root()?;
 
     let client = http_client(Duration::from_secs(300))?;
+    let (preferred_name, _, _) = select_artifact(&info, version.is_some());
+    if preferred_name == SETUP_ASSET_NAME && version.is_none() {
+        let download_setup = |info: &UpdateInfo| -> Result<PathBuf> {
+            let setup_url = info
+                .setup_url
+                .as_deref()
+                .context("Release is missing ViceCrySetup.exe")?;
+            let temp = download_verified_asset(
+                app,
+                &client,
+                info,
+                SETUP_ASSET_NAME,
+                setup_url,
+                info.setup_size,
+                &std::env::temp_dir(),
+            )?;
+            let mut magic = [0u8; 2];
+            let mut file = temp.reopen()?;
+            file.read_exact(&mut magic).context("Inspecting downloaded installer")?;
+            ensure!(&magic == b"MZ", "Downloaded ViceCrySetup.exe is not a valid Windows executable");
+            let dest = std::env::temp_dir().join(format!("ViceCrySetup-{}.exe", info.latest_version));
+            temp.persist(&dest).map_err(|e| anyhow!("Saving downloaded installer: {}", e.error))?;
+            Ok(dest)
+        };
+        let (info, setup_exe) = download_with_fallback(info, download_setup)?;
+        emit_progress(
+            app,
+            "installing",
+            format!("Installing ViceCry v{}…", info.latest_version),
+            0,
+            None,
+        );
+        crate::save_import::before_update(base, &info.latest_version)
+            .context("Backing up saves before installing the update")?;
+        let args = nsis_silent_args(&install_dir);
+        let mut cmd = std::process::Command::new(&setup_exe);
+        for arg in &args {
+            cmd.arg(arg);
+        }
+        cmd.spawn().context("Starting ViceCrySetup.exe updater")?;
+        emit_progress(
+            app,
+            "restarting",
+            format!("Installed v{} - restarting ViceCry...", info.latest_version),
+            0,
+            None,
+        );
+        app.exit(0);
+        return Ok(info);
+    }
+
     let download = |info: &UpdateInfo| -> Result<(install::Package, BTreeSet<PathBuf>)> {
-        let temp = download_verified_zip(app, &client, info, &install_dir)?;
+        let asset_url = info
+            .asset_url
+            .as_deref()
+            .context("Release is missing vicecry-win64.zip")?;
+        let temp = download_verified_asset(app, &client, info, ASSET_NAME, asset_url, info.asset_size, &install_dir)?;
         let shaders = shader_inventory(temp.reopen()?)?;
         let archive = temp.reopen().context("Reopening downloaded update archive")?;
         Ok((install::unpack(archive, version)?, shaders))
@@ -952,12 +1059,16 @@ mod tests {
             current_version: "0.7.6".into(),
             latest_version: "0.7.7".into(),
             update_available: true,
+            tag: "v0.7.7".into(),
             release_name: "v0.7.7".into(),
             release_url: format!("{page}/tag/v0.7.7"),
             notes: "notes".into(),
             asset_url: Some(format!("{page}/download/v0.7.7/{ASSET_NAME}")),
             asset_size: Some(1234),
+            setup_url: None,
+            setup_size: None,
             checksums_url: Some(format!("{page}/download/v0.7.7/{CHECKSUMS_NAME}")),
+            install_mode: "portable".into(),
             source: Source::Mirror.name().into(),
         }
     }
@@ -979,11 +1090,61 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(attempts, ["git.mirrorhost.example", "GitHub"]);
+        assert_eq!(attempts, ["GitHub Web", "GitHub"]);
         assert_eq!(info.source, "GitHub");
         assert_eq!(info.release_url, "https://github.com/maximjames80-cell/ViceCry/releases/tag/v0.7.7");
         assert_eq!(info.latest_version, "0.7.7");
         assert_eq!(info.notes, "notes");
+    }
+
+    #[test]
+    fn select_artifact_prefers_setup_exe_for_installer_forward_updates() {
+        let mut info = mirror_release();
+        info.install_mode = "installer".into();
+        info.setup_url = Some(format!("{}/download/v0.7.7/{SETUP_ASSET_NAME}", Source::GitHub.page()));
+        info.setup_size = Some(9999);
+        assert_eq!(
+            select_artifact(&info, false),
+            (SETUP_ASSET_NAME, info.setup_url.as_deref(), Some(9999))
+        );
+        // Rollbacks always stay on the verified portable ZIP.
+        assert_eq!(
+            select_artifact(&info, true),
+            (ASSET_NAME, info.asset_url.as_deref(), Some(1234))
+        );
+        // Installer mode without setup URL falls back cleanly to ZIP.
+        info.setup_url = None;
+        assert_eq!(
+            select_artifact(&info, false),
+            (ASSET_NAME, info.asset_url.as_deref(), Some(1234))
+        );
+        // Portable mode always uses ZIP.
+        info.install_mode = "portable".into();
+        info.setup_url = Some("https://github.com/maximjames80-cell/ViceCry/releases/download/v0.7.7/ViceCrySetup.exe".into());
+        assert_eq!(
+            select_artifact(&info, false),
+            (ASSET_NAME, info.asset_url.as_deref(), Some(1234))
+        );
+    }
+
+    #[test]
+    fn nsis_silent_args_place_directory_last_unquoted() {
+        let args = nsis_silent_args(Path::new(r"C:\Users\Alice\AppData\Local\ViceCry"));
+        assert_eq!(
+            args,
+            ["/S", "/RELAUNCH", r"/D=C:\Users\Alice\AppData\Local\ViceCry"]
+        );
+    }
+
+    #[test]
+    fn checksum_parser_handles_both_setup_exe_and_zip_entries() {
+        let zip_hash = format!("{:x}", Sha256::digest(b"zip"));
+        let setup_hash = format!("{:x}", Sha256::digest(b"setup"));
+        let sums = format!("{zip_hash}  vicecry-win64.zip\n{setup_hash} *./ViceCrySetup.exe\n");
+        assert_eq!(parse_checksum(&sums, ASSET_NAME), Some(zip_hash));
+        assert_eq!(parse_checksum(&sums, SETUP_ASSET_NAME), Some(setup_hash.clone()));
+        assert!(verify_checksum_for(Sha256::new_with_prefix(b"setup"), &setup_hash, SETUP_ASSET_NAME).is_ok());
+        assert!(verify_checksum_for(Sha256::new_with_prefix(b"wrong"), &setup_hash, SETUP_ASSET_NAME).is_err());
     }
 
     #[test]

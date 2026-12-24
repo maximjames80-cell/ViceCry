@@ -14,7 +14,7 @@
 
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use vicecry_core::smooth16::{Governor, ema_step};
 
 /// Frames longer than this are loads and menus, not density: they reset the
@@ -22,7 +22,7 @@ use vicecry_core::smooth16::{Governor, ema_step};
 const SAMPLE_GAP_US: u64 = 500_000;
 
 static SINK: OnceLock<fn(f32, f32)> = OnceLock::new();
-static DISABLED: AtomicBool = AtomicBool::new(false);
+static DISABLED: OnceLock<bool> = OnceLock::new();
 
 /// The time between the last two `ORIGIN` waits, in microseconds (process
 /// clock), so [`record_origin_tick`] can turn two ticks into a frame cost.
@@ -37,14 +37,12 @@ fn process_millis() -> u64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
+fn is_disabled_value(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
 fn disabled() -> bool {
-    if DISABLED.load(Ordering::Relaxed) {
-        return true;
-    }
-    let off = std::env::var("VICECRY_ADAPTIVE_CROWD")
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
-    DISABLED.store(off, Ordering::Relaxed);
-    off
+    *DISABLED.get_or_init(|| is_disabled_value(std::env::var("VICECRY_ADAPTIVE_CROWD").ok().as_deref()))
 }
 
 /// Registers the sink the governor publishes its scales to. Called once by
@@ -75,13 +73,12 @@ pub fn sample_frame(frame_us: u64) {
     EMA_US.store(ema, Ordering::Relaxed);
     let pace = pace_us();
     let now_ms = process_millis();
-    let mut publish = Vec::new();
-    let stage_before = GOVERNOR.lock().map(|state| state.stage).unwrap_or(0);
-    if let Ok(mut state) = GOVERNOR.lock() {
-        state.evaluate(ema, pace, now_ms, &mut publish);
-    }
-    let stage_after = GOVERNOR.lock().map(|state| state.stage).unwrap_or(0);
-    for (crowd, traffic) in publish.drain(..) {
+    let update = GOVERNOR.lock().ok().and_then(|mut state| {
+        let stage_before = state.stage;
+        let published = state.evaluate_next(ema, pace, now_ms)?;
+        Some((stage_before, state.stage, published))
+    });
+    if let Some((stage_before, stage_after, (crowd, traffic))) = update {
         tracing::info!(
             stage = stage_after,
             crowd,
@@ -152,5 +149,15 @@ mod tests {
     fn the_ema_helper_matches_the_core_definition() {
         assert_eq!(ema_step(0, 100_000), 100_000);
         assert_eq!(ema_step(ema_step(0, 62_500), 125_000), 62_500 - 7_812 + 15_625);
+    }
+
+    #[test]
+    fn disabled_env_parsing_matches_exact_semantics() {
+        for off in [Some("0"), Some(" 0 "), Some("off"), Some("OFF"), Some("false"), Some("False")] {
+            assert!(is_disabled_value(off), "expected disabled for {off:?}");
+        }
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some("auto")] {
+            assert!(!is_disabled_value(on), "expected enabled for {on:?}");
+        }
     }
 }

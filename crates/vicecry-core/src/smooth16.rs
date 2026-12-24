@@ -43,15 +43,15 @@ impl Governor {
         Governor { stage: 0, over_since: None, under_since: None, published_stage: Some(0) }
     }
 
-    /// One evaluation of the ladder at `now_ms` (monotonic milliseconds).
-    /// Appends the scales that must be published after this evaluation; a
-    /// repeat of the published scales is not appended again.
-    pub fn evaluate(&mut self, ema_us: u64, pace_us: u32, now_ms: u64, publish: &mut Vec<(f32, f32)>) {
+    /// Allocation-free evaluation of the ladder at `now_ms` (monotonic
+    /// milliseconds). Returns the new scales only when the stage changed from
+    /// what the sink already holds.
+    pub fn evaluate_next(&mut self, ema_us: u64, pace_us: u32, now_ms: u64) -> Option<(f32, f32)> {
         // Only a slow pace (the smooth 16/30 profiles) is the governor's business.
         if pace_us < ENGAGE_INTERVAL_US {
             self.over_since = None;
             self.under_since = None;
-            return;
+            return None;
         }
         let pace = u64::from(pace_us);
         // Grade of the current overshoot, and what the next stage needs held:
@@ -69,7 +69,7 @@ impl Governor {
                 self.stage -= 1;
                 *since = now_ms;
             }
-            return;
+            return None;
         }
         self.under_since = None;
 
@@ -90,8 +90,19 @@ impl Governor {
 
         let scales = STAGES[self.stage];
         if self.published_stage != Some(self.stage) {
-            publish.push(scales);
             self.published_stage = Some(self.stage);
+            Some(scales)
+        } else {
+            None
+        }
+    }
+
+    /// One evaluation of the ladder at `now_ms` (monotonic milliseconds).
+    /// Appends the scales that must be published after this evaluation; a
+    /// repeat of the published scales is not appended again.
+    pub fn evaluate(&mut self, ema_us: u64, pace_us: u32, now_ms: u64, publish: &mut Vec<(f32, f32)>) {
+        if let Some(scales) = self.evaluate_next(ema_us, pace_us, now_ms) {
+            publish.push(scales);
         }
     }
 

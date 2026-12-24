@@ -896,29 +896,66 @@ fn host_ram_floor_mb(value: Option<&str>) -> u64 {
 
 static SHADOW_RAM_LOW: AtomicBool = AtomicBool::new(false);
 
+/// Conservative memory headroom across physical RAM and Windows commit
+/// limit (`ullAvailPageFile`): if either query fails, fall back to the other;
+/// if both fail, leave placement unrestricted.
+fn min_available_bytes(phys: Option<u64>, commit: Option<u64>) -> Option<u64> {
+    match (phys, commit) {
+        (Some(p), Some(c)) => Some(p.min(c)),
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    }
+}
+
 /// Seed once at device creation, then share the idle sweep's sample
 /// (normally once a second). Keep sampling even without loose windows
 /// so the gate can reopen. A failed query leaves placement unrestricted.
 pub(crate) fn sample_shadow_ram(have_windows: bool) -> Option<u64> {
     static FLOOR: OnceLock<u64> = OnceLock::new();
     let floor = *FLOOR.get_or_init(|| host_ram_floor_mb(std::env::var("VICECRY_HOST_RAM_FLOOR_MB").ok().as_deref()));
-    update_shadow_ram(&SHADOW_RAM_LOW, floor, have_windows, available_physical_ram)
+    update_shadow_ram_with_commit(
+        &SHADOW_RAM_LOW,
+        floor,
+        have_windows,
+        available_physical_ram,
+        available_commit_headroom,
+    )
 }
 
+#[cfg(test)]
 fn update_shadow_ram(
     low: &AtomicBool,
     floor_mb: u64,
     have_windows: bool,
     sample: impl FnOnce() -> Option<u64>,
 ) -> Option<u64> {
+    update_shadow_ram_with_commit(low, floor_mb, have_windows, sample, || None)
+}
+
+fn update_shadow_ram_with_commit(
+    low: &AtomicBool,
+    floor_mb: u64,
+    have_windows: bool,
+    sample_phys: impl FnOnce() -> Option<u64>,
+    sample_commit: impl FnOnce() -> Option<u64>,
+) -> Option<u64> {
     if floor_mb == 0 && !have_windows {
         return None;
     }
-    let available = sample();
+    let phys = sample_phys();
+    let commit = sample_commit();
+    let available = min_available_bytes(phys, commit);
     if floor_mb != 0 {
         let below = available.is_some_and(|bytes| (bytes >> 20) < floor_mb);
         if low.swap(below, Ordering::Relaxed) != below {
-            tracing::debug!(floor_mb, available_mb = ?available.map(|n| n >> 20), below, "shadow card copies: RAM floor crossed");
+            tracing::debug!(
+                floor_mb,
+                phys_mb = ?phys.map(|n| n >> 20),
+                commit_mb = ?commit.map(|n| n >> 20),
+                below,
+                "shadow card copies: RAM/commit floor crossed"
+            );
         }
     }
     available
@@ -962,6 +999,33 @@ mod host_ram_tests {
         assert!(low.load(Ordering::Relaxed));
         update_shadow_ram(&low, 768, false, || None);
         assert!(!low.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn commit_headroom_guards_shadow_copies_alongside_physical_ram() {
+        let low = AtomicBool::new(false);
+        let floor = 512 << 20;
+        // High physical RAM but low Windows commit headroom must trip the floor.
+        let avail = update_shadow_ram_with_commit(&low, 512, true, || Some(4 * floor), || Some(floor - 1));
+        assert_eq!(avail, Some(floor - 1));
+        assert!(low.load(Ordering::Relaxed));
+        // Both above floor reopens the gate.
+        let avail = update_shadow_ram_with_commit(&low, 512, false, || Some(2 * floor), || Some(floor));
+        assert_eq!(avail, Some(floor));
+        assert!(!low.load(Ordering::Relaxed));
+        // Low physical RAM with healthy commit still trips.
+        update_shadow_ram_with_commit(&low, 512, false, || Some(floor - 1), || Some(4 * floor));
+        assert!(low.load(Ordering::Relaxed));
+        // Missing commit query falls back to physical RAM.
+        update_shadow_ram_with_commit(&low, 512, false, || Some(floor), || None);
+        assert!(!low.load(Ordering::Relaxed));
+        // Both unavailable stays unrestricted.
+        update_shadow_ram_with_commit(&low, 512, false, || None, || None);
+        assert!(!low.load(Ordering::Relaxed));
+        assert_eq!(min_available_bytes(Some(10), Some(5)), Some(5));
+        assert_eq!(min_available_bytes(None, Some(5)), Some(5));
+        assert_eq!(min_available_bytes(Some(10), None), Some(10));
+        assert_eq!(min_available_bytes(None, None), None);
     }
 }
 

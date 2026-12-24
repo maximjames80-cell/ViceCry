@@ -576,6 +576,20 @@ fn build_for_adapter(
         if std::env::var_os("VICECRY_ADAPTIVE_CROWD").is_none() {
             child.env("VICECRY_ADAPTIVE_CROWD", "1");
         }
+        // Stability-package pacing and churn switches (all safe and
+        // quality-neutral; hand-set values win). VICECRY_RECORD_PRIORITY
+        // stays opt-in because boosting title recording threads can contend
+        // with deferred list replay and submit workers on CPU-bound systems.
+        for key in [
+            "VICECRY_ADAPTIVE_MIP_LIMITS",
+            "VICECRY_UPLOAD_TAILS",
+            "VICECRY_STRIPED_SWEEP",
+            "VICECRY_TEXTURE_AT_CACHE",
+        ] {
+            if std::env::var_os(key).is_none() {
+                child.env(key, "1");
+            }
+        }
     }
     ctx.play(&mut child, config);
     child.args(["--console", &launch.console]);

@@ -107,6 +107,8 @@ import './style.css'
 import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
+import './christmas.css'
+import { initChristmas } from './christmas'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
@@ -569,6 +571,7 @@ async function main(): Promise<void> {
     await resolvePendingImport(app)
   }
   mountShell()
+  initChristmas()
   state.definitions = new Map(state.boot.definitions.map(def => [def.key, def]))
 
   await Promise.all([

@@ -1,0 +1,224 @@
+/* ============================================================================
+ * ViceCry Winter / Christmas Event Theme & Fairy Lights
+ * ----------------------------------------------------------------------------
+ * Layered non-destructively over any active Palette Studio theme when
+ * html[data-christmas="on"] is set. Toggled via #xmas-toggle in the titlebar.
+ * ============================================================================ */
+
+:root {
+  --xmas-gold: #f6c96e;
+  --xmas-crimson: #dc4a5a;
+  --xmas-pine: #34a06f;
+  --xmas-ice: #d9eeff;
+}
+
+/* Titlebar snowflake event toggle — always visible and crisp */
+.xmas-toggle {
+  -webkit-app-region: no-drag;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  margin-inline-end: 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  color: var(--fg-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 180ms ease, background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.xmas-toggle svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.xmas-toggle:hover {
+  color: var(--fg);
+  border-color: color-mix(in srgb, var(--xmas-ice) 48%, var(--line));
+  background: color-mix(in srgb, var(--xmas-ice) 12%, var(--surface));
+}
+
+.xmas-toggle:focus-visible {
+  outline: 2px solid var(--xmas-ice);
+  outline-offset: 2px;
+}
+
+html[data-christmas="on"] .xmas-toggle {
+  color: var(--xmas-ice);
+  border-color: color-mix(in srgb, var(--xmas-ice) 52%, transparent);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--xmas-pine) 26%, var(--surface)),
+    color-mix(in srgb, var(--xmas-ice) 14%, var(--bg-elevated))
+  );
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--xmas-gold) 18%, transparent),
+    0 0 14px color-mix(in srgb, var(--xmas-ice) 24%, transparent);
+}
+
+html[data-christmas="on"] .xmas-toggle:hover svg {
+  transform: rotate(60deg) scale(1.08);
+}
+
+/* Full-viewport interactive snowfall canvas — never intercepts clicks */
+.xmas-snow-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 42;
+}
+
+/* Delicate twinkling holiday fairy lights along the top chrome edge */
+.xmas-lights {
+  position: fixed;
+  top: calc(var(--titlebar-height, 34px) - 4px);
+  left: 0;
+  right: 0;
+  height: 16px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-around;
+  padding-inline: 18px;
+  pointer-events: none;
+  z-index: 41;
+  overflow: hidden;
+  border-top: 1px solid color-mix(in srgb, var(--xmas-ice) 22%, transparent);
+  background: radial-gradient(
+    ellipse 58% 100% at 50% 0%,
+    color-mix(in srgb, var(--xmas-gold) 8%, transparent),
+    transparent 72%
+  );
+}
+
+.xmas-lights::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -2%;
+  right: -2%;
+  height: 10px;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--xmas-pine) 55%, rgba(255, 255, 255, 0.14));
+  border-radius: 0 0 50% 50% / 0 0 8px 8px;
+  opacity: 0.72;
+}
+
+.xmas-bulb {
+  position: relative;
+  margin-top: 4px;
+  width: 5px;
+  height: 7.5px;
+  border-radius: 50% 50% 48% 48% / 60% 60% 40% 40%;
+  background: var(--bulb-color, var(--xmas-gold));
+  box-shadow:
+    0 0 6px 1px color-mix(in srgb, var(--bulb-color, var(--xmas-gold)) 78%, transparent),
+    0 2px 14px 2px color-mix(in srgb, var(--bulb-color, var(--xmas-gold)) 42%, transparent);
+  animation: xmas-twinkle var(--bulb-dur, 3.2s) ease-in-out var(--bulb-delay, 0s) infinite;
+  opacity: 0.92;
+}
+
+.xmas-bulb::before {
+  content: '';
+  position: absolute;
+  top: -2px;
+  left: 1px;
+  width: 4px;
+  height: 2.5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--xmas-pine) 60%, #101614);
+}
+
+.xmas-bulb.gold { --bulb-color: var(--xmas-gold); }
+.xmas-bulb.crimson { --bulb-color: var(--xmas-crimson); }
+.xmas-bulb.pine { --bulb-color: var(--xmas-pine); }
+.xmas-bulb.ice { --bulb-color: var(--xmas-ice); }
+
+@keyframes xmas-twinkle {
+  0%, 100% { opacity: 0.96; filter: brightness(1.08); }
+  50% { opacity: 0.48; filter: brightness(0.82); }
+}
+
+/* Subtle festive winter depth & frost rim highlights */
+html[data-christmas="on"] .app-frame {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--xmas-ice) 20%, var(--line)),
+    inset 0 60px 120px -80px color-mix(in srgb, var(--xmas-ice) 18%, transparent),
+    inset 0 -70px 130px -90px color-mix(in srgb, var(--xmas-pine) 18%, transparent);
+}
+
+html[data-christmas="on"] .top {
+  background-image:
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--xmas-crimson) 8%, transparent) 0%,
+      color-mix(in srgb, var(--xmas-ice) 6%, transparent) 48%,
+      color-mix(in srgb, var(--xmas-pine) 10%, transparent) 100%
+    );
+  border-bottom-color: color-mix(in srgb, var(--xmas-ice) 18%, var(--line));
+}
+
+/* Refined gold winter star beside the ViceCry wordmark */
+html[data-christmas="on"] .brand b::after {
+  content: '❄';
+  display: inline-block;
+  margin-inline-start: 6px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--xmas-ice);
+  text-shadow: 0 0 8px color-mix(in srgb, var(--xmas-ice) 75%, transparent);
+  vertical-align: super;
+  opacity: 0.9;
+}
+
+/* Frost edge highlights on cards, panels, tabs, banners and bottom bar */
+html[data-christmas="on"] :is(.panel, .card, .update-banner, .notice) {
+  border-top-color: color-mix(in srgb, var(--xmas-ice) 28%, var(--border));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--xmas-ice) 20%, transparent),
+    0 10px 30px -22px color-mix(in srgb, var(--xmas-ice) 35%, transparent);
+}
+
+html[data-christmas="on"] .actionbar {
+  border-top-color: color-mix(in srgb, var(--xmas-ice) 24%, var(--line));
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--xmas-pine) 8%, transparent),
+    color-mix(in srgb, var(--xmas-ice) 5%, transparent) 52%,
+    color-mix(in srgb, var(--xmas-gold) 7%, transparent)
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--xmas-ice) 18%, transparent);
+}
+
+/* Subtle festive gold glow on primary Play / Update button */
+html[data-christmas="on"] .btn.primary:not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 0 0 1px color-mix(in srgb, var(--xmas-gold) 28%, transparent),
+    0 6px 20px -6px color-mix(in srgb, var(--accent) 55%, var(--xmas-gold));
+}
+
+/* Festive update pill shimmer when an update is available */
+html[data-christmas="on"] .actionbar .rail-update-btn.has-update {
+  border-color: color-mix(in srgb, var(--xmas-gold) 65%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--xmas-gold) 28%, transparent);
+}
+
+/* Respect reduced motion while keeping tasteful static frost styling */
+@media (prefers-reduced-motion: reduce) {
+  .xmas-bulb {
+    animation: none;
+    opacity: 0.85;
+  }
+}

@@ -33,11 +33,11 @@ vicecry_default_build_id() {
 }
 
 export VICECRY_BUILD_ID="${VICECRY_BUILD_ID:-$(vicecry_default_build_id)}"
-# 4 GB sandbox: thin LTO, four codegen units and no debug info keep the
-# published optimization level inside the memory budget (the gpu crate
-# alone wants more than the machine has at codegen-units=1).
-export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-thin}
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-4}
+# Release build profile parity with scripts/build-release.ps1 (fat LTO,
+# single codegen unit, no debug info). Override via environment variables on
+# low-RAM machines (e.g. thin LTO / CGU=4).
+export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-fat}
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}
 export CARGO_PROFILE_RELEASE_DEBUG=${CARGO_PROFILE_RELEASE_DEBUG:-false}
 export RUSTFLAGS="-C target-cpu=x86-64-v3"
 

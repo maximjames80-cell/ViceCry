@@ -165,6 +165,7 @@ pub(crate) unsafe fn execute(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12C
 
 // A failed queue wait must remain retryable and keep the fence alive until
 // the CPU fallback runs outside the paging lock.
+#[cfg(test)]
 fn wait_once<F: Clone, E>(
     waited: &mut Vec<usize>, key: usize, fence: &F, value: u64,
     fallback: &mut Vec<(F, u64)>, submit: impl FnOnce() -> Result<(), E>,
@@ -188,20 +189,32 @@ fn gate(queue: &ID3D12CommandQueue) {
     TIMING[T_GATE_BUSY].fetch_add(1, Ordering::Relaxed);
     let mut retired = Vec::new(); // Release COM references outside the paging lock.
     let key = queue.as_raw() as usize;
-    let mut p = paging();
-    prune(&mut p, &mut retired);
+    // Collect pending waits under the lock, then release PAGING before calling
+    // into the D3D12 driver (queue.Wait) so enqueue() and settle() are never
+    // stalled behind a driver wait. Each cloned fence keeps its COM object
+    // alive, and waiting on an already-signaled fence value is a safe no-op.
+    // The pooled per-in-flight-enqueue fences in Paging::free are preserved
+    // because EnqueueMakeResident need not signal distinct enqueues in order.
+    let to_wait: Vec<(usize, ID3D12Fence, u64)> = {
+        let mut p = paging();
+        prune(&mut p, &mut retired);
+        p.pending
+            .iter()
+            .filter(|e| !e.waited.contains(&key))
+            .map(|e| (e.fence.as_raw() as usize, e.fence.clone(), e.value))
+            .collect()
+    };
+    let mut succeeded = Vec::new();
     let mut fallback = Vec::new();
-    for e in &mut p.pending {
-        let submit = || {
-            // SAFETY: our queue and a fence of ours.
-            unsafe { queue.Wait(&e.fence, e.value) }
-        };
-        match wait_once(&mut e.waited, key, &e.fence, e.value, &mut fallback, submit) {
-            Ok(true) => {
+    for (fence_raw, fence, value) in to_wait {
+        // SAFETY: our queue and a cloned fence of ours kept alive across the call.
+        match unsafe { queue.Wait(&fence, value) } {
+            Ok(()) => {
                 ASYNC_COUNTS[3].fetch_add(1, Ordering::Relaxed);
+                succeeded.push((fence_raw, value));
             }
-            Ok(false) => {}
             Err(err) => {
+                fallback.push((fence, value));
                 static SAID: AtomicBool = AtomicBool::new(false);
                 if !SAID.swap(true, Ordering::Relaxed) {
                     tracing::warn!(error = %err, "residency: a queue could not be told to wait for a texture's residency (said once)");
@@ -209,7 +222,16 @@ fn gate(queue: &ID3D12CommandQueue) {
             }
         }
     }
-    drop(p);
+    if !succeeded.is_empty() {
+        let mut p = paging();
+        for e in &mut p.pending {
+            let id = (e.fence.as_raw() as usize, e.value);
+            if succeeded.contains(&id) && !e.waited.contains(&key) {
+                e.waited.push(key);
+            }
+        }
+    }
+    drop(retired);
     for (fence, value) in fallback {
         wait_for(&fence, value);
     }

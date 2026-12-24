@@ -8,6 +8,7 @@
 Unicode True
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
 !ifndef VERSION
   !error "VERSION must be defined (/DVERSION=x.y.z)"
@@ -58,7 +59,19 @@ ShowUnInstDetails show
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install" SecInstall
+  ; When launched silently by the built-in updater (/S /RELAUNCH /D=...),
+  ; wait briefly for the exiting launcher process to release its file locks
+  ; before overwriting executables.
+  IfSilent 0 skip_silent_wait
+    ${GetParameters} $R8
+    ClearErrors
+    ${GetOptions} $R8 "/RELAUNCH" $R9
+    IfErrors skip_silent_wait 0
+    Sleep 1500
+  skip_silent_wait:
+
   SetOutPath "$INSTDIR"
+  SetOverwrite on
 
   ; Copy only the release payload; never delete user-downloaded runtimes
   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
@@ -91,6 +104,15 @@ Section "Install" SecInstall
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\vicecry-launcher.exe" "" "$INSTDIR\vicecry-launcher.exe" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
   CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\vicecry-launcher.exe" "" "$INSTDIR\vicecry-launcher.exe" 0
+
+  ; Auto-relaunch after a silent updater install (/S /RELAUNCH /D=...).
+  IfSilent 0 skip_silent_relaunch
+    ${GetParameters} $R8
+    ClearErrors
+    ${GetOptions} $R8 "/RELAUNCH" $R9
+    IfErrors skip_silent_relaunch 0
+      Exec '"$INSTDIR\vicecry-launcher.exe"'
+  skip_silent_relaunch:
 SectionEnd
 
 Section "Uninstall"

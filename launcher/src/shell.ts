@@ -5,6 +5,7 @@ import { applyGraphicsPreset, resetExperimental, undoGraphicsPreset } from './gr
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
 import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose } from './updates'
+import { isChristmasEnabled, toggleChristmas } from './christmas'
 import { icons, pathsReady } from './controls'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
 import { setLanguage, t } from './i18n'
@@ -766,6 +767,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       } else if (state.process?.active || state.process?.failed) selectTab('Logs')
       else selectTab(state.firstRunPending ? 'Play' : 'Settings')
       break
+    case 'toggle-christmas':
+      toggleChristmas()
+      break
     case 'open-palette':
       setPaletteOpen(!state.paletteOpen)
       break
@@ -981,6 +985,7 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
+        <button type="button" class="xmas-toggle" id="xmas-toggle" data-action="toggle-christmas" aria-pressed="${isChristmasEnabled()}" title="${isChristmasEnabled() ? 'Winter Event: ON' : 'Winter Event: OFF'}" aria-label="${isChristmasEnabled() ? 'Winter Event: ON' : 'Winter Event: OFF'}">${icons.snowflake}<span>Winter</span></button>
         <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
           <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>

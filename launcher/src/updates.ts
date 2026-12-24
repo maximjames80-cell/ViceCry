@@ -182,10 +182,13 @@ function showUpdate(): void {
   const dialog = document.createElement('dialog')
   dialog.className = 'version-picker'
   dialog.setAttribute('aria-labelledby', 'version-title')
-  const size = info.assetSize ? ` · ${formatBytes(info.assetSize)}` : ''
+  const useInstaller = info.installMode === 'installer' && !!info.setupUrl
+  const chosenSize = useInstaller ? info.setupSize : info.assetSize
+  const chosenName = useInstaller ? 'ViceCrySetup.exe' : 'vicecry-win64.zip'
+  const size = chosenSize ? ` · ${formatBytes(chosenSize)}` : ''
   dialog.innerHTML = `
     <h2 id="version-title">${tx('ViceCry {0} is available', info.latestVersion)}${esc(size)}</h2>
-    <p>${tx('Installed v{0}', info.currentVersion)}</p>
+    <p>${tx('Installed v{0}', info.currentVersion)} · ${esc(chosenName)}</p>
     <p>${tx('ViceCry will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'GitHub')}</p>
     <div class="release-notes" tabindex="0" dir="auto">${esc(info.notes.trim() || info.releaseName)}</div>
     <p>${tx('Your settings, saves and shader cache are kept.')}</p>
@@ -315,6 +318,11 @@ async function installUpdate(version?: string): Promise<void> {
     if (state.runtimeAuto?.active) await state.runtimeAuto.stop()
     await flushPendingWrites()
     await invoke<UpdateInfo>('install_update', { vicecryExe: state.config.paths.vicecryExe, version: version ?? null })
+    // The backend exits and relaunches; keep the backend's progress message visible while it shuts down.
+    if (!state.updateProgress || state.updateProgress.stage !== 'restarting') {
+      state.updateProgress = { stage: 'restarting', message: state.updateProgress?.message ?? 'Preparing update…', bytes: 0, total: null }
+    }
+    views.updateChrome()
   } catch (error) {
     setUpdateEditingLocked(false)
     state.updateProgress = undefined

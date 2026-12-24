@@ -10,6 +10,47 @@ pub(super) fn stable(tag: &str) -> Option<SemVer> {
     (tag == format!("v{}.{}.{}", version.major, version.minor, version.patch)).then_some(version)
 }
 
+/// Parse a GitHub release tag used by `maximjames80-cell/ViceCry` (`v1.3.1`,
+/// `1.3.1`, `ViceCry1.3.0`, `ViceCry-1.3.0`, `vicecry-v1.3.0`) into a stable
+/// SemVer while rejecting whitespace, path traversal, pre-release suffixes,
+/// build metadata, and leading zeros.
+pub(super) fn parse_release_tag(tag: &str) -> Option<SemVer> {
+    if tag.is_empty() || tag != tag.trim() || tag.contains(['/', '\\', '?', '#', ' ']) {
+        return None;
+    }
+    let body = tag
+        .strip_prefix("ViceCry-")
+        .or_else(|| tag.strip_prefix("vicecry-"))
+        .or_else(|| tag.strip_prefix("ViceCry"))
+        .or_else(|| tag.strip_prefix("vicecry"))
+        .unwrap_or(tag);
+    let core = body
+        .strip_prefix('v')
+        .or_else(|| body.strip_prefix('V'))
+        .unwrap_or(body);
+    if core.contains('-') || core.contains('+') {
+        return None;
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    for p in &parts {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if p.len() > 1 && p.starts_with('0') {
+            return None;
+        }
+    }
+    Some(SemVer {
+        major: parts[0].parse().ok()?,
+        minor: parts[1].parse().ok()?,
+        patch: parts[2].parse().ok()?,
+        pre: String::new(),
+    })
+}
+
 fn rollback_version(tag: &str) -> Result<SemVer> {
     let version = stable(tag).context("Choose a stable release tag such as v0.6.2")?;
     ensure!(
@@ -50,10 +91,34 @@ fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
         .with_context(|| format!("Parsing {name} release metadata"))
 }
 
+fn find_asset<'a>(release: &'a GitHubRelease, page: &str, tag: &str, name: &str) -> Result<Option<&'a GitHubAsset>> {
+    let mut matches = release
+        .assets
+        .iter()
+        .filter(|a| a.name.eq_ignore_ascii_case(name));
+    let Some(file) = matches.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        matches.next().is_none() && file.name == name,
+        "Ambiguous release asset {name}"
+    );
+    ensure!(
+        file.browser_download_url == format!("{page}/download/{tag}/{name}"),
+        "Unexpected {name} URL for {tag}"
+    );
+    Ok(Some(file))
+}
+
 fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Result<UpdateInfo> {
     let tag = release.tag_name.as_str();
+    let version = if requested.is_some() {
+        stable(tag).context("Expected a canonical stable release tag")?
+    } else {
+        parse_release_tag(tag).context("Expected a stable release tag")?
+    };
     ensure!(
-        !release.draft && !release.prerelease && stable(tag).is_some(),
+        !release.draft && !release.prerelease,
         "Expected a stable release"
     );
     if let Some(expected) = requested {
@@ -66,35 +131,24 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
     let page = source.page();
     let release_url = format!("{page}/tag/{tag}");
     ensure!(release.html_url == release_url, "Unexpected release page");
-    let asset = |name: &str| -> Result<&GitHubAsset> {
-        let mut matches = release
-            .assets
-            .iter()
-            .filter(|a| a.name.eq_ignore_ascii_case(name));
-        let file = matches
-            .next()
-            .with_context(|| format!("{tag} is missing {name}"))?;
-        ensure!(
-            matches.next().is_none() && file.name == name,
-            "Ambiguous release asset {name}"
-        );
-        ensure!(
-            file.browser_download_url == format!("{page}/download/{tag}/{name}"),
-            "Unexpected {name} URL for {tag}"
-        );
-        Ok(file)
-    };
-    let zip = asset(ASSET_NAME)?;
-    let sums = asset(CHECKSUMS_NAME)?;
+    let zip = find_asset(&release, &page, tag, ASSET_NAME)?
+        .with_context(|| format!("{tag} is missing {ASSET_NAME}"))?;
+    let sums = find_asset(&release, &page, tag, CHECKSUMS_NAME)?
+        .with_context(|| format!("{tag} is missing {CHECKSUMS_NAME}"))?;
+    let setup = find_asset(&release, &page, tag, SETUP_ASSET_NAME)?;
     ensure!(
         (1..=MAX_RELEASE_ZIP).contains(&zip.size) && (1..=65536).contains(&sums.size),
         "Invalid release asset size"
     );
-    let latest_version = tag[1..].to_owned();
+    if let Some(s) = setup {
+        ensure!((1..=MAX_RELEASE_ZIP).contains(&s.size), "Invalid installer asset size");
+    }
+    let latest_version = format!("{}.{}.{}", version.major, version.minor, version.patch);
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
         update_available: is_newer(CURRENT_VERSION, &latest_version),
         latest_version,
+        tag: tag.to_owned(),
         release_name: release
             .name
             .filter(|n| !n.trim().is_empty())
@@ -103,12 +157,145 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
         notes: release.body.unwrap_or_default(),
         asset_url: Some(zip.browser_download_url.clone()),
         asset_size: Some(zip.size),
+        setup_url: setup.map(|s| s.browser_download_url.clone()),
+        setup_size: setup.map(|s| s.size),
         checksums_url: Some(sums.browser_download_url.clone()),
+        install_mode: detect_install_mode().to_owned(),
+        source: source.name().to_owned(),
+    })
+}
+
+/// Extract a release tag from a GitHub `/releases/latest` redirect URL
+/// (`https://github.com/maximjames80-cell/ViceCry/releases/tag/<tag>`).
+pub(super) fn tag_from_release_url(url: &Url, page: &str) -> Option<String> {
+    let prefix = format!("{page}/tag/");
+    let rest = url.as_str().strip_prefix(&prefix)?;
+    let tag = rest.split(['?', '#']).next()?;
+    parse_release_tag(tag)?;
+    Some(tag.to_owned())
+}
+
+/// Parse downloadable asset names from GitHub's `/releases/expanded_assets/<tag>`
+/// HTML fragment without consuming GitHub REST API quota.
+pub(super) fn parse_expanded_assets(html: &str, page: &str, tag: &str) -> Vec<String> {
+    let marker = format!("/releases/download/{tag}/");
+    let mut found = Vec::new();
+    let mut search = html;
+    while let Some(pos) = search.find(&marker) {
+        let after = &search[pos + marker.len()..];
+        let end = after
+            .find(|c: char| matches!(c, '"' | '\'' | '?' | '#' | '<' | '>' | ' ' | '\n' | '\r' | '\t'))
+            .unwrap_or(after.len());
+        let name = &after[..end];
+        if !name.is_empty() && !name.contains('/') && !found.iter().any(|n| n == name) {
+            let full = format!("{page}/download/{tag}/{name}");
+            if allowed_update_url(&full) {
+                found.push(name.to_owned());
+            }
+        }
+        search = &after[end..];
+    }
+    found
+}
+
+/// Extract plain-text release notes from a GitHub release HTML page.
+pub(super) fn extract_release_notes(html: &str) -> String {
+    let Some(idx) = html.find("class=\"markdown-body") else {
+        return String::new();
+    };
+    let rest = &html[idx..];
+    let Some(gt) = rest.find('>') else {
+        return String::new();
+    };
+    let body = &rest[gt + 1..];
+    let end = body.find("</div>").unwrap_or(body.len().min(16_384));
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in body[..end].chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                if !out.ends_with('\n') {
+                    out.push(' ');
+                }
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(2000)
+        .collect()
+}
+
+/// Zero-API-quota fallback via GitHub's web releases pages when `api.github.com`
+/// is rate-limited (HTTP 403/429) or unreachable.
+pub(super) fn release_web(requested_tag: Option<&str>) -> Result<UpdateInfo> {
+    let source = Source::Mirror;
+    let page = source.page();
+    let client = http_client(Duration::from_secs(20))?;
+    let (tag, release_url, notes) = if let Some(expected) = requested_tag {
+        ensure!(parse_release_tag(expected).is_some(), "Invalid release tag");
+        let url = format!("{page}/tag/{expected}");
+        let resp = client.get(&url).send().with_context(|| format!("Fetching {url}"))?;
+        ensure!(resp.status().is_success(), "GitHub release page returned HTTP {}", resp.status());
+        let html = response_text(resp, 2 * 1024 * 1024).unwrap_or_default();
+        (expected.to_owned(), url, extract_release_notes(&html))
+    } else {
+        let latest_url = format!("{page}/latest");
+        let resp = client.get(&latest_url).send().with_context(|| "Fetching latest GitHub release page")?;
+        ensure!(resp.status().is_success(), "GitHub releases/latest returned HTTP {}", resp.status());
+        let final_url = resp.url().clone();
+        let tag = tag_from_release_url(&final_url, &page)
+            .with_context(|| format!("Could not determine latest release tag from {final_url}"))?;
+        let html = response_text(resp, 2 * 1024 * 1024).unwrap_or_default();
+        let notes = extract_release_notes(&html);
+        (tag.clone(), format!("{page}/tag/{tag}"), notes)
+    };
+    let version = parse_release_tag(&tag).context("Unexpected release tag format")?;
+    let expanded_url = format!("{page}/expanded_assets/{tag}");
+    let exp_resp = client.get(&expanded_url).send().with_context(|| format!("Fetching assets for {tag}"))?;
+    ensure!(exp_resp.status().is_success(), "GitHub assets page returned HTTP {}", exp_resp.status());
+    let exp_html = response_text(exp_resp, 512 * 1024)?;
+    let assets = parse_expanded_assets(&exp_html, &page, &tag);
+    let has = |name: &str| assets.iter().any(|a| a.eq_ignore_ascii_case(name));
+    ensure!(has(ASSET_NAME), "{tag} is missing {ASSET_NAME}");
+    ensure!(has(CHECKSUMS_NAME), "{tag} is missing {CHECKSUMS_NAME}");
+    let asset_url = format!("{page}/download/{tag}/{ASSET_NAME}");
+    let checksums_url = format!("{page}/download/{tag}/{CHECKSUMS_NAME}");
+    let setup_url = has(SETUP_ASSET_NAME).then(|| format!("{page}/download/{tag}/{SETUP_ASSET_NAME}"));
+    let latest_version = format!("{}.{}.{}", version.major, version.minor, version.patch);
+    Ok(UpdateInfo {
+        current_version: CURRENT_VERSION.to_owned(),
+        update_available: is_newer(CURRENT_VERSION, &latest_version),
+        latest_version,
+        tag: tag.clone(),
+        release_name: tag,
+        release_url,
+        notes,
+        asset_url: Some(asset_url),
+        asset_size: None,
+        setup_url,
+        setup_size: None,
+        checksums_url: Some(checksums_url),
+        install_mode: detect_install_mode().to_owned(),
         source: source.name().to_owned(),
     })
 }
 
 pub(super) fn release(source: Source, tag: Option<&str>) -> Result<UpdateInfo> {
+    if source == Source::Mirror {
+        return release_web(tag);
+    }
     let suffix = match tag {
         Some(tag) => {
             ensure!(stable(tag).is_some(), "Invalid release tag");
@@ -141,10 +328,9 @@ fn eligible(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
 }
 
 fn list(source: Source) -> Result<Vec<UpdateInfo>> {
-    let suffix = match source {
-        Source::GitHub | Source::Mirror => "?per_page=100",
-    };
-    Ok(eligible(source, fetch(source, suffix)?))
+    let suffix = "?per_page=100";
+    let fetch_source = if source == Source::Mirror { Source::GitHub } else { source };
+    Ok(eligible(fetch_source, fetch(fetch_source, suffix)?))
 }
 
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
@@ -275,6 +461,59 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["0.5.0", "0.4.15"]
         );
+    }
+
+    #[test]
+    fn release_tag_parser_accepts_repo_conventions_and_rejects_unsafe_tags() {
+        for (raw, expected) in [
+            ("v1.3.1", (1, 3, 1)),
+            ("V1.3.1", (1, 3, 1)),
+            ("1.3.1", (1, 3, 1)),
+            ("ViceCry1.3.0", (1, 3, 0)),
+            ("ViceCry-1.2.0", (1, 2, 0)),
+            ("vicecry-v1.0.6", (1, 0, 6)),
+        ] {
+            let parsed = parse_release_tag(raw).unwrap_or_else(|| panic!("expected valid tag: {raw}"));
+            assert_eq!((parsed.major, parsed.minor, parsed.patch), expected);
+        }
+        for bad in ["", " v1.3.1", "v1.3.1 ", "v1.3", "v01.3.1", "v1.3.1-beta.1", "v1.3.1+build", "v1.3.1/../", "ViceCry"] {
+            assert!(parse_release_tag(bad).is_none(), "expected rejected tag: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn expanded_assets_and_release_url_parse_all_release_artifacts() {
+        let page = Source::GitHub.page();
+        let latest = Url::parse(&format!("{page}/tag/v1.4.0")).unwrap();
+        assert_eq!(tag_from_release_url(&latest, &page).as_deref(), Some("v1.4.0"));
+        let html = r#"
+          <a href="/maximjames80-cell/ViceCry/releases/download/v1.4.0/SHA256SUMS.txt">SHA256SUMS.txt</a>
+          <a href="/maximjames80-cell/ViceCry/releases/download/v1.4.0/ViceCrySetup.exe">ViceCrySetup.exe</a>
+          <a href="/maximjames80-cell/ViceCry/releases/download/v1.4.0/vicecry-win64.zip">vicecry-win64.zip</a>
+          <a href="/maximjames80-cell/ViceCry/releases/download/v1.4.0/ViceCrySetup.exe">duplicate</a>
+        "#;
+        assert_eq!(
+            parse_expanded_assets(html, &page, "v1.4.0"),
+            ["SHA256SUMS.txt", "ViceCrySetup.exe", "vicecry-win64.zip"]
+        );
+        let page_html = r#"<div data-pjax="true" class="markdown-body my-3"><h3>Highlights</h3><p>Faster &amp; smoother!</p></div>"#;
+        assert_eq!(extract_release_notes(page_html), "Highlights Faster & smoother!");
+    }
+
+    #[test]
+    fn info_exposes_setup_exe_when_present_and_keeps_zip_required() {
+        let mut release = fixture(Source::GitHub, "v1.4.0");
+        release.assets.push(GitHubAsset {
+            name: SETUP_ASSET_NAME.into(),
+            size: 123456,
+            browser_download_url: format!("{}/download/v1.4.0/{SETUP_ASSET_NAME}", Source::GitHub.page()),
+        });
+        let parsed = info(Source::GitHub, release, None).unwrap();
+        assert_eq!(parsed.tag, "v1.4.0");
+        assert_eq!(parsed.latest_version, "1.4.0");
+        assert_eq!(parsed.setup_size, Some(123456));
+        assert!(parsed.setup_url.as_deref().unwrap().ends_with("/ViceCrySetup.exe"));
+        assert!(parsed.asset_url.as_deref().unwrap().ends_with("/vicecry-win64.zip"));
     }
 
     #[test]
