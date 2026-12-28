@@ -20,30 +20,77 @@ use std::path::{Path, PathBuf};
 /// Plugin hosts that load the `.asi` files beside them themselves.
 const ASI_HOSTS: &[&str] = &["vicehook.dll"];
 
+/// System, graphics, Streamline, and NGX proxy DLLs that must never be loaded
+/// as mods before ViceCry creates its own D3D12 device and swapchain.
+const RESERVED_PROXY_DLLS: &[&str] = &[
+    "dxgi.dll",
+    "d3d12.dll",
+    "d3d12core.dll",
+    "d3d11.dll",
+    "d3dcompiler_47.dll",
+    "sl.interposer.dll",
+    "sl.common.dll",
+    "sl.dlss_g.dll",
+    "sl.dlss.dll",
+    "sl.reflex.dll",
+    "sl.pcl.dll",
+    "nvngx_dlss.dll",
+    "nvngx_dlssg.dll",
+    "nvngx_dlssd.dll",
+    "dlssg_sm86.dll",
+    "vicecry.exe",
+];
+
+fn is_reserved_proxy_dll(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    RESERVED_PROXY_DLLS.contains(&lower.as_str())
+}
+
 /// What happened to one mod file in [`load_folders`].
 #[derive(Debug, PartialEq, Eq)]
 enum ModEvent {
     /// Loaded.
     Loaded(PathBuf),
-    /// `LoadLibraryW` failed with this Windows error.
+    /// `LoadLibraryExW` / `LoadLibraryW` failed with this Windows error.
     Failed(PathBuf, u32),
     /// An `.asi` beside a plugin host that loaded: the host loads it. Loaded
     /// here as well, it would run twice, or fail with error 126 when it sorts
     /// before the host DLL it imports.
     LeftToHost { asi: PathBuf, host: PathBuf },
+    /// Skipped because the file name collides with a reserved graphics,
+    /// Streamline, or NGX proxy DLL that would crash initialization.
+    SkippedProxy(PathBuf),
 }
 
 #[cfg(windows)]
 fn load_library(path: &Path) -> Result<(), u32> {
+    use std::io::Write;
     use std::os::windows::ffi::OsStrExt;
+    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn LoadLibraryExW(
+            name: *const u16,
+            file: *mut std::ffi::c_void,
+            flags: u32,
+        ) -> *mut std::ffi::c_void;
         fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
         fn GetLastError() -> u32;
     }
+    let name = file_stem(path);
+    tracing::info!(mod_name = %name, path = %path.display(), "mod loading");
+    eprintln!("Loading mod {name} ({})...", path.display());
+    let _ = std::io::stderr().flush();
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: a NUL-terminated UTF-16 path; the module stays loaded for the process.
-    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    // LOAD_WITH_ALTERED_SEARCH_PATH resolves companion DLLs beside the mod itself.
+    let handle = unsafe {
+        if path.is_absolute() {
+            LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH)
+        } else {
+            LoadLibraryW(wide.as_ptr())
+        }
+    };
     if handle.is_null() {
         // SAFETY: plain query of this thread's last error.
         Err(unsafe { GetLastError() })
@@ -96,6 +143,10 @@ fn load_folders(folders: Vec<Vec<PathBuf>>, mut load: impl FnMut(&Path) -> Resul
         let mut host_loaded = false;
         for path in files {
             let Some(name) = lower(&path) else { continue };
+            if is_reserved_proxy_dll(&name) {
+                event(ModEvent::SkippedProxy(path));
+                continue;
+            }
             if !seen.insert(name) {
                 continue;
             }
@@ -234,6 +285,11 @@ pub fn load_mods() {
             tracing::info!(mod_name = %name, path = %asi.display(), host = %host.display(), "mod left to its plugin host");
             eprintln!("Mod {name}: left to {host_file}, which loads the .asi files beside it.");
         }
+        ModEvent::SkippedProxy(dll) => {
+            let name = dll.file_name().unwrap_or_default().to_string_lossy();
+            tracing::warn!(mod_name = %name, path = %dll.display(), "skipped reserved graphics/Streamline/NGX proxy DLL in mods folder");
+            eprintln!("Mod {name}: skipped (reserved graphics/Streamline/NGX proxy DLL would conflict with ViceCry).");
+        }
     });
 }
 
@@ -262,6 +318,23 @@ mod tests {
                 ModEvent::Loaded("a/menu.dll".into()),
                 ModEvent::Loaded("a/trainer.asi".into()),
                 ModEvent::Loaded("b/other.dll".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn skips_reserved_graphics_and_streamline_proxy_dlls() {
+        let events = run(
+            vec![vec!["m/DXGI.dll", "m/sl.interposer.dll", "m/nvngx_dlss.dll", "m/safe_mod.dll"]],
+            &[],
+        );
+        assert_eq!(
+            events,
+            vec![
+                ModEvent::SkippedProxy("m/DXGI.dll".into()),
+                ModEvent::SkippedProxy("m/nvngx_dlss.dll".into()),
+                ModEvent::Loaded("m/safe_mod.dll".into()),
+                ModEvent::SkippedProxy("m/sl.interposer.dll".into()),
             ]
         );
     }

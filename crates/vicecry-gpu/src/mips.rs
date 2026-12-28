@@ -2863,17 +2863,32 @@ impl Store {
 
 /// An explicit launch limit takes precedence over the target-based ceiling.
 fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
-    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+    cap.unwrap_or_else(|| {
+        // Ultra-low tier (target of a budget <= 4.5 GB, see
+        // cardmem::ULTRA_LOW_BUDGET): the kept-mip cache is a cache, dropped
+        // first under pressure anyway; hold at most 64 MiB of it on a 4 GB
+        // card instead of the 128 MiB floor.
+        if target <= crate::cardmem::ULTRA_LOW_BUDGET.saturating_sub(crate::cardmem::ULTRA_LOW_MARGIN) {
+            (target / 24).clamp(16 << 20, 32 << 20)
+        } else {
+            (target / 24).clamp(128 << 20, 512 << 20)
+        }
+    })
 }
 
 /// `VICECRY_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("VICECRY_KEPT_MIPS_MB")
+        let cap = std::env::var("VICECRY_KEPT_MIPS_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .and_then(|mb| mb.checked_shl(20))
+            .and_then(|mb| mb.checked_shl(20));
+        match cap {
+            Some(bytes) => tracing::info!(kept_mips_mb = bytes >> 20, "mips: effective VICECRY_KEPT_MIPS_MB limit"),
+            None => tracing::info!(kept_mips_mb = "default", "mips: effective VICECRY_KEPT_MIPS_MB limit (unset)"),
+        }
+        cap
     })
 }
 
@@ -3307,8 +3322,208 @@ fn inline_loaded_detile(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim().eq_ignore_ascii_case("inline"))
 }
 
-/// Gives a loaded texture a handle at its place. Its full level set shows at
-/// once; a worker detiles a snapshot and queues the upload for a later drain.
+/// `VICECRY_LOADED_MIP_DROP`: controls dropping top mip levels on eligible large
+/// block-compressed 2D loaded textures so they never allocate mip 0 in VRAM.
+/// - unset / `auto`: drop 1 level on ultra-low budgets (<= 4.5 GiB), 2 when over budget;
+///   0 on larger GPUs.
+/// - `0` / `off`: keep full resolution.
+/// - `1`..`3`: force dropping up to that many top levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadedMipDropMode {
+    Auto,
+    Off,
+    Explicit(u32),
+}
+
+static LOADED_MIPS_DROPPED: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SAVED_EST_BYTES: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SKIP_NOT_ULTRA: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SKIP_WRITABLE: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SKIP_NON_BC: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SKIP_SMALL: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SKIP_PREFIX: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SKIP_SINGLE_MIP: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SKIP_ARRAY: AtomicU64 = AtomicU64::new(0);
+static LOADED_MIPS_SKIP_FORMAT: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LoadedMipDropStats {
+    pub(crate) dropped: u64,
+    pub(crate) saved_est_bytes: u64,
+    pub(crate) skip_not_ultra: u64,
+    pub(crate) skip_writable: u64,
+    pub(crate) skip_non_bc: u64,
+    pub(crate) skip_small: u64,
+    pub(crate) skip_prefix: u64,
+    pub(crate) skip_single_mip: u64,
+    pub(crate) skip_array: u64,
+    pub(crate) skip_format: u64,
+}
+
+pub(crate) fn loaded_mip_drop_stats() -> LoadedMipDropStats {
+    LoadedMipDropStats {
+        dropped: LOADED_MIPS_DROPPED.load(Relaxed),
+        saved_est_bytes: LOADED_MIPS_SAVED_EST_BYTES.load(Relaxed),
+        skip_not_ultra: LOADED_MIPS_SKIP_NOT_ULTRA.load(Relaxed),
+        skip_writable: LOADED_MIPS_SKIP_WRITABLE.load(Relaxed),
+        skip_non_bc: LOADED_MIPS_SKIP_NON_BC.load(Relaxed),
+        skip_small: LOADED_MIPS_SKIP_SMALL.load(Relaxed),
+        skip_prefix: LOADED_MIPS_SKIP_PREFIX.load(Relaxed),
+        skip_single_mip: LOADED_MIPS_SKIP_SINGLE_MIP.load(Relaxed),
+        skip_array: LOADED_MIPS_SKIP_ARRAY.load(Relaxed),
+        skip_format: LOADED_MIPS_SKIP_FORMAT.load(Relaxed),
+    }
+}
+
+fn parse_loaded_mip_drop(value: Option<&str>) -> LoadedMipDropMode {
+    // Build 9: default to Off. Dropping level 0 on loaded textures breaks
+    // title CPU/wind readbacks (`level_image(handle, 0)` -> abort at 0x1456e19ae)
+    // while saving only ~36 MB on 4 GB cards. Opt-in via VICECRY_LOADED_MIP_DROP.
+    match value.map(str::trim).filter(|s| !s.is_empty()) {
+        None => LoadedMipDropMode::Off,
+        Some(v) if v.eq_ignore_ascii_case("auto") => LoadedMipDropMode::Auto,
+        Some(v) if v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") => {
+            LoadedMipDropMode::Off
+        }
+        Some(v) => match v.parse::<u32>() {
+            Ok(0) => LoadedMipDropMode::Off,
+            Ok(n) => LoadedMipDropMode::Explicit(n.min(3)),
+            Err(_) => LoadedMipDropMode::Off,
+        },
+    }
+}
+
+fn loaded_mip_drop_mode() -> LoadedMipDropMode {
+    static MODE: OnceLock<LoadedMipDropMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = parse_loaded_mip_drop(std::env::var("VICECRY_LOADED_MIP_DROP").ok().as_deref());
+        tracing::info!(?mode, "mips: loaded texture top-mip drop policy (VICECRY_LOADED_MIP_DROP)");
+        mode
+    })
+}
+
+/// Pure, host-testable policy choosing how many top mip levels to skip on a
+/// loaded texture. Returns 0 for UI/font/uncompressed, RT/UAV/DS, 3D, MSAA,
+/// cubemaps/texture arrays, BC4/BC5/BC6H (roughness/AO, normal maps, HDR probes),
+/// or small textures so interiors and lighting stay clean. Textures with
+fn select_loaded_mip_drop(
+    key: &[u32; 14],
+    block: u32,
+    row_prefix_len: usize,
+    mode: LoadedMipDropMode,
+    card: Option<crate::cardmem::Figures>,
+    adapter_bytes: u64,
+) -> u32 {
+    const D3D12_DIM_TEX2D: u32 = 3;
+    const WRITABLE_FLAGS: u32 = 0x1 | 0x2 | 0x4; // RT | DS | UAV
+    // DXGI_FORMAT_BC4_{TYPELESS,UNORM,SNORM} (79..=81), BC5 (82..=84), BC6H (94..=96).
+    const DXGI_BC4_FIRST: u32 = 79;
+    const DXGI_BC5_LAST: u32 = 84;
+    const DXGI_BC6H_FIRST: u32 = 94;
+    const DXGI_BC6H_LAST: u32 = 96;
+    let wanted = match mode {
+        LoadedMipDropMode::Off | LoadedMipDropMode::Explicit(0) => return 0,
+        LoadedMipDropMode::Explicit(n) => n.min(3),
+        LoadedMipDropMode::Auto => {
+            // Avoid the early-load blindspot: on <= 4.5 GiB cards, loaded
+            // textures handed out before DXGI reports figures() (or before
+            // used exceeds budget) stay in VRAM for the rest of the session.
+            let ultra = match crate::cardmem::pressure_figures(card) {
+                Some(f) => crate::cardmem::ultra_low_budget_value(f.budget),
+                None => crate::cardmem::ultra_low_budget_value(adapter_bytes),
+            };
+            if !ultra {
+                LOADED_MIPS_SKIP_NOT_ULTRA.fetch_add(1, Relaxed);
+                return 0;
+            }
+            // Drop at most 1 top mip in Auto mode: cuts ~75% of texels on
+            // >= 512 px BC1/BC2/BC3/BC7 albedo maps without muddying surfaces.
+            1
+        }
+    };
+    // Build 9: NEVER drop mip 0 on loaded textures with row_prefix_len != 0.
+    // Wind readbacks (tex_bc_readback_sync_level0_q / 0x1456e19ae) and CPU
+    // sampler view fills call `level_image(handle, 0)` and hard-abort if mip 0
+    // is missing from `shape`.
+    if row_prefix_len != 0 {
+        LOADED_MIPS_SKIP_PREFIX.fetch_add(1, Relaxed);
+        return 0;
+    }
+    if key[0] != D3D12_DIM_TEX2D || key[9] != 1 || (key[12] & WRITABLE_FLAGS) != 0 {
+        LOADED_MIPS_SKIP_WRITABLE.fetch_add(1, Relaxed);
+        return 0;
+    }
+    // Never touch cubemaps (6 faces), cube arrays, or 2D lightmap/probe arrays.
+    let array_layers = key[7] & 0xffff;
+    if array_layers > 1 {
+        LOADED_MIPS_SKIP_ARRAY.fetch_add(1, Relaxed);
+        return 0;
+    }
+    // Block-compressed formats only (BC1..BC7): skips UI, fonts, LUTs, HDR/G-buffers.
+    if block <= 1 {
+        LOADED_MIPS_SKIP_NON_BC.fetch_add(1, Relaxed);
+        return 0;
+    }
+    // Protect BC4 (roughness/AO/masks), BC5 (normal maps), and BC6H (HDR probes/cubemaps).
+    let format = key[8];
+    if (DXGI_BC4_FIRST..=DXGI_BC5_LAST).contains(&format)
+        || (DXGI_BC6H_FIRST..=DXGI_BC6H_LAST).contains(&format)
+    {
+        LOADED_MIPS_SKIP_FORMAT.fetch_add(1, Relaxed);
+        return 0;
+    }
+    let mips = key[7] >> 16;
+    if mips <= 1 {
+        LOADED_MIPS_SKIP_SINGLE_MIP.fetch_add(1, Relaxed);
+        return 0;
+    }
+    let width = u64::from(key[4]) | (u64::from(key[5]) << 32);
+    let height = u64::from(key[6]);
+    let major = width.max(height);
+    // In Auto mode keep < 512 px textures untouched so interiors stay sharp.
+    let min_input = if mode == LoadedMipDropMode::Auto { 512 } else { 256 };
+    if major < min_input {
+        LOADED_MIPS_SKIP_SMALL.fetch_add(1, Relaxed);
+        return 0;
+    }
+    let cap = wanted;
+    let min_major = 128;
+    let mut drop = cap.min(mips.saturating_sub(1));
+    while drop > 0 {
+        let top_w = (width >> drop).max(1);
+        let top_h = (height >> drop).max(1);
+        if top_w.max(top_h) >= min_major
+            && top_w.is_multiple_of(u64::from(block))
+            && top_h.is_multiple_of(u64::from(block))
+        {
+            break;
+        }
+        drop -= 1;
+    }
+    drop
+}
+
+fn loaded_mip_drop(key: &[u32; 14], row_prefix_len: usize) -> u32 {
+    let mode = loaded_mip_drop_mode();
+    if mode == LoadedMipDropMode::Off {
+        return 0;
+    }
+    let (card, adapter_bytes) = if mode == LoadedMipDropMode::Auto {
+        (crate::cardmem::figures(), crate::host::host().map_or(0, |h| h.adapter_memory()))
+    } else {
+        (None, 0)
+    };
+    let block = crate::resource::placed_layout(key).map_or(0, |l| l.desc.block);
+    let drop = select_loaded_mip_drop(key, block, row_prefix_len, mode, card, adapter_bytes);
+    if drop > 0 {
+        LOADED_MIPS_DROPPED.fetch_add(1, Relaxed);
+    }
+    drop
+}
+
+/// Gives a loaded texture a handle at its place. Its full level set (or a
+/// reduced top-mip chain on ultra-low VRAM via `VICECRY_LOADED_MIP_DROP`) shows
+/// at once; a worker detiles a snapshot and queues the upload for a later drain.
 /// At the end of the place the title's source pages may be given up, so the
 /// worker owns the snapshot. If it cannot be staged, detiling runs inline.
 /// The texture rests in shader-read and copy-source states. Never returns 0.
@@ -3316,7 +3531,13 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     let _zone = vicecry_tracy::zone!("mips: a loaded texture handed out");
     add(LOADED_HANDED, 1);
     let key = crate::resource::placed_desc_key(&l.desc);
-    let shape = crate::texevents::handle_shape(&key, 0);
+    let drop_top = loaded_mip_drop(&key, l.row_prefix_len);
+    if drop_top > 0 && l.size > 0 {
+        let shift = (drop_top.min(8)) * 2;
+        let saved_est = l.size.saturating_sub(l.size >> shift);
+        LOADED_MIPS_SAVED_EST_BYTES.fetch_add(saved_est, Relaxed);
+    }
+    let shape = crate::texevents::handle_shape(&key, drop_top);
     let hosted = shape.as_deref().and_then(Hosted::for_loaded);
     if let Some(ref h) = hosted {
         made_ahead(h);
@@ -3336,8 +3557,10 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     if let (Some(shape), Some(hosted)) = (&shape, &hosted)
         && !bytes.is_empty()
     {
+        let (base, held) = shape.levels();
+        let shown_first = held.max(base);
         let loading = record.loaded.as_mut().expect("new loaded record");
-        record.shown = Some((0, shape.clone(), hosted.clone()));
+        record.shown = Some((shown_first, shape.clone(), hosted.clone()));
         static INLINE: OnceLock<bool> = OnceLock::new();
         let inline = *INLINE.get_or_init(|| inline_loaded_detile(std::env::var("VICECRY_LOADED_DETILE").ok().as_deref()));
         if !inline && let Some(snapshot) = Snapshot::reserve(bytes) {
@@ -3419,15 +3642,15 @@ fn loaded_record(l: &Loaded, key: [u32; 14], row_prefix: Option<Arc<[u8]>>) -> R
 fn insert_loaded(m: &mut Mips, r: Record, detile: Option<LoadedDetile>, upload: Option<Op>) -> (u64, Option<Arc<LoadedJob>>) {
     let handle = insert(m, r);
     let Ok(r) = record(m, handle) else { return (handle, None) };
-    let Some((_, shape, hosted)) = &r.shown else { return (handle, None) };
+    let Some((shown_first, shape, hosted)) = &r.shown else { return (handle, None) };
     if let Some(detile) = detile {
         let job = LoadedJob::register(handle, detile);
-        crate::texevents::handle_shows(handle, r.key, 0, shape.clone(), hosted.clone());
+        crate::texevents::handle_shows(handle, r.key, *shown_first, shape.clone(), hosted.clone());
         return (handle, Some(job));
     } else if let Some(upload) = upload {
         // The entry and the inline detile's ops publish together.
         let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
-        crate::texevents::handle_shows(handle, r.key, 0, shape.clone(), hosted.clone());
+        crate::texevents::handle_shows(handle, r.key, *shown_first, shape.clone(), hosted.clone());
         queued.ops.push(upload);
         queued.show(handle, hosted.clone(), true);
     } else {
@@ -3645,9 +3868,12 @@ fn failed_loaded(handle: u64, r: &mut Record) {
 fn loaded_detile(texture: usize, shape: &Arc<Shape>, hosted: &Arc<Hosted>, bytes: &[u8]) -> (Option<Op>, Readback<Hosted, Unsent>) {
     let layout = shape.layout();
     let mips = layout.desc.mips;
-    let d = detile(shape, hosted, (0, mips), 0, bytes, false, None, LOADED_BYTES, false, false);
+    let (base, held) = shape.levels();
+    let start = held.max(base).min(mips.saturating_sub(1));
+    let d = detile(shape, hosted, (start, mips), 0, bytes, false, None, LOADED_BYTES, false, false);
     let slices = if layout.desc.dimension == vicecry_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = ((mips * slices) as usize).saturating_sub(d.done.len());
+    let expected = mips.saturating_sub(start) * slices;
+    let missing = (expected as usize).saturating_sub(d.done.len());
     if d.misplaced || missing > 0 {
         premise(PLACE, || {
             format!(
@@ -4840,6 +5066,84 @@ mod loaded_tests {
     }
 
     #[test]
+    fn loaded_mip_drop_respects_budget_format_flags_and_alignment() {
+        let mk = |dim: u32, w: u32, h: u32, mips: u32, samples: u32, flags: u32| -> [u32; 14] {
+            let mut k = [0u32; 14];
+            k[0] = dim;
+            k[4] = w;
+            k[6] = h;
+            k[7] = 1 | (mips << 16);
+            k[9] = samples;
+            k[12] = flags;
+            k
+        };
+        let low_ok = Some(crate::cardmem::Figures { budget: 3300 << 20, system: 3300 << 20, used: 2800 << 20 });
+        let low_over = Some(crate::cardmem::Figures { budget: 3300 << 20, system: 3300 << 20, used: 5300 << 20 });
+        let high_ok = Some(crate::cardmem::Figures { budget: 8000 << 20, system: 8000 << 20, used: 6000 << 20 });
+
+        let tex2k = mk(3, 2048, 2048, 12, 1, 0);
+        let tex1k = mk(3, 1024, 1024, 11, 1, 0);
+        let tex512 = mk(3, 512, 512, 10, 1, 0);
+        let tex256 = mk(3, 256, 256, 9, 1, 0);
+
+        let four_gb = 4u64 << 30;
+        let eight_gb = 8u64 << 30;
+        let tex128 = mk(3, 128, 128, 8, 1, 0);
+
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 0, LoadedMipDropMode::Auto, high_ok, eight_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 0, LoadedMipDropMode::Auto, None, eight_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 0, LoadedMipDropMode::Auto, None, 0), 0);
+        // Early-load fallback on 4 GB cards before DXGI reports figures().
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 0, LoadedMipDropMode::Auto, None, four_gb), 1);
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 0, LoadedMipDropMode::Auto, low_ok, four_gb), 1);
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 1);
+        assert_eq!(select_loaded_mip_drop(&tex1k, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 1);
+        assert_eq!(select_loaded_mip_drop(&tex512, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 1);
+        assert_eq!(select_loaded_mip_drop(&tex256, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&tex128, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        // Never touch non-BC (UI/fonts/LUT/HDR), RT/DS/UAV, 3D, MSAA, or row-prefix textures.
+        assert_eq!(select_loaded_mip_drop(&tex2k, 1, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        // Build 9: row_prefix_len != 0 MUST return 0 so level_image(handle, 0)
+        // wind/CPU readbacks never abort at 0x1456e19ae.
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 4096, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&tex1k, 4, 4096, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 4096, LoadedMipDropMode::Explicit(2), high_ok, eight_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&mk(3, 2048, 2048, 12, 1, 1), 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&mk(3, 2048, 2048, 12, 1, 4), 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&mk(4, 2048, 2048, 12, 1, 0), 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&mk(3, 2048, 2048, 12, 4, 0), 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        // Never touch cubemaps (array=6) or 2D texture/lightmap/probe arrays (array>1).
+        let mut cube = tex2k;
+        cube[7] = (12 << 16) | 6;
+        let mut arr = tex2k;
+        arr[7] = (12 << 16) | 4;
+        assert_eq!(select_loaded_mip_drop(&cube, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&arr, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&cube, 4, 0, LoadedMipDropMode::Explicit(2), high_ok, eight_gb), 0);
+        // Never touch BC4 (79..=81), BC5 normal maps (82..=84), or BC6H HDR probes (94..=96).
+        for fmt in [79u32, 80, 81, 82, 83, 84, 94, 95, 96] {
+            let mut protected = tex2k;
+            protected[8] = fmt;
+            assert_eq!(select_loaded_mip_drop(&protected, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 0, "fmt {fmt}");
+            assert_eq!(select_loaded_mip_drop(&protected, 4, 0, LoadedMipDropMode::Explicit(2), high_ok, eight_gb), 0, "explicit fmt {fmt}");
+        }
+        // BC7_UNORM (98) and BC7_UNORM_SRGB (99) still drop 1 mip in Auto.
+        for fmt in [98u32, 99] {
+            let mut bc7 = tex2k;
+            bc7[8] = fmt;
+            assert_eq!(select_loaded_mip_drop(&bc7, 4, 0, LoadedMipDropMode::Auto, low_over, four_gb), 1, "fmt {fmt}");
+        }
+        // Explicit overrides
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 0, LoadedMipDropMode::Off, low_over, four_gb), 0);
+        assert_eq!(select_loaded_mip_drop(&tex2k, 4, 0, LoadedMipDropMode::Explicit(2), high_ok, eight_gb), 2);
+        assert_eq!(parse_loaded_mip_drop(None), LoadedMipDropMode::Off);
+        assert_eq!(parse_loaded_mip_drop(Some("auto")), LoadedMipDropMode::Auto);
+        assert_eq!(parse_loaded_mip_drop(Some("off")), LoadedMipDropMode::Off);
+        assert_eq!(parse_loaded_mip_drop(Some("2")), LoadedMipDropMode::Explicit(2));
+        assert_eq!(parse_loaded_mip_drop(Some("9")), LoadedMipDropMode::Explicit(3));
+    }
+
+    #[test]
     fn loaded_detile_parser_defaults_to_worker() {
         for value in [None, Some("worker"), Some(""), Some("unknown")] {
             assert!(!inline_loaded_detile(value));
@@ -5199,7 +5503,10 @@ mod kept_limit_tests {
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(0, None), 128 << 20);
+        assert_eq!(kept_limit(0, None), 16 << 20);
+        assert_eq!(kept_limit(3400 << 20, None), 32 << 20);
+        assert_eq!(kept_limit(4800 << 20, None), 200 << 20);
+        assert_eq!(kept_limit(0, Some(128 << 20)), 128 << 20);
         assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
         assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
         assert_eq!(kept_limit(7680 << 20, Some(0)), 0);

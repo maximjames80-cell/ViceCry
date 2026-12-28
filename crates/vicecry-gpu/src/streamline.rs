@@ -398,9 +398,50 @@ pub(crate) fn refused() -> Option<Cause> {
     API.get()?.as_ref().err().map(|refused| refused.cause)
 }
 
+/// Pure check: skip Streamline, `dlssg_sm86.dll`, and MFG unlocker when
+/// frame generation is off and neither an unlocker DLL nor DLSS INT8 proxy is
+/// requested. Direct NGX DLSS Super Resolution (`nvngx_dlss.dll`) does not use
+/// Streamline, so DLSS SR stays active with lower VRAM and swapchain overhead.
+pub(crate) fn should_skip_streamline(
+    _upscaler: Option<&str>,
+    frame_generation: Option<&str>,
+    mfg_unlocker: Option<&str>,
+    dlss_int8: Option<&str>,
+) -> bool {
+    let fg_off = frame_generation
+        .map(|v| v.trim())
+        .is_none_or(|v| v.is_empty() || v.eq_ignore_ascii_case("off") || v == "0");
+    let no_unlocker = mfg_unlocker.map(|v| v.trim()).is_none_or(str::is_empty);
+    let int8_off = dlss_int8
+        .map(|v| v.trim())
+        .is_none_or(|v| v.is_empty() || v.eq_ignore_ascii_case("off") || v == "0");
+    fg_off && no_unlocker && int8_off
+}
+
+pub(crate) fn skipped_for_native() -> bool {
+    static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SKIP.get_or_init(|| {
+        let skip = should_skip_streamline(
+            std::env::var("VICECRY_UPSCALER").ok().as_deref(),
+            std::env::var("VICECRY_FRAME_GENERATION").ok().as_deref(),
+            std::env::var("VICECRY_MFG_UNLOCKER").ok().as_deref(),
+            std::env::var("VICECRY_DLSS_INT8").ok().as_deref(),
+        );
+        if skip {
+            tracing::info!(
+                "Streamline / DLSS FG proxy: skipped (frame_generation=off, no unlocker/INT8; direct NGX DLSS SR unaffected)"
+            );
+        }
+        skip
+    })
+}
+
 /// Sets Streamline up for `device`: right after the host device is made,
 /// before any swap chain.
 pub(crate) fn init(device: &ID3D12Device) {
+    if skipped_for_native() {
+        return;
+    }
     load_mfg_unlocker();
     load_dlss_int8();
     let found = API.get_or_init(|| load(device));
@@ -419,6 +460,9 @@ pub(crate) fn init(device: &ID3D12Device) {
 /// startup calls this before creating an NVIDIA device. `init` also calls
 /// it before `slInit`.
 pub(crate) fn load_mfg_unlocker() {
+    if skipped_for_native() {
+        return;
+    }
     static LOAD: std::sync::Once = std::sync::Once::new();
     LOAD.call_once(|| {
         let Some(path) = std::env::var_os("VICECRY_MFG_UNLOCKER").filter(|p| !p.is_empty()) else { return };
@@ -525,6 +569,9 @@ fn dlss_int8_ini(sr_mode: &str, rr_mode: &str, fg: bool) -> String {
 
 /// The INT8 interposer must be loaded before Streamline or NGX initializes.
 pub(crate) fn load_dlss_int8() {
+    if skipped_for_native() {
+        return;
+    }
     static LOAD: std::sync::Once = std::sync::Once::new();
     LOAD.call_once(|| {
         let Some(value) = std::env::var_os("VICECRY_DLSS_INT8") else { return };
@@ -1381,6 +1428,19 @@ mod tests {
             })
             .is_ok()
         );
+    }
+
+    #[test]
+    fn streamline_is_skipped_when_fg_unlocker_and_int8_are_off() {
+        use super::should_skip_streamline;
+        assert!(should_skip_streamline(Some("off"), None, None, None));
+        assert!(should_skip_streamline(Some(" OFF "), Some("off"), Some(""), Some("off")));
+        assert!(should_skip_streamline(None, None, None, None));
+        // Direct NGX DLSS SR (nvngx_dlss.dll) does not need Streamline.
+        assert!(should_skip_streamline(Some("dlss"), Some("off"), None, None));
+        assert!(!should_skip_streamline(Some("dlss"), Some("off"), None, Some("preset-l-performance")));
+        assert!(!should_skip_streamline(Some("off"), Some("2x"), None, None));
+        assert!(!should_skip_streamline(Some("off"), Some("off"), Some("C:\\mfg.dll"), None));
     }
 
     #[test]

@@ -18,8 +18,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use vicecry_core::smooth16::{Governor, ema_step};
 
 /// Frames longer than this are loads and menus, not density: they reset the
-/// clocks instead of feeding them.
-const SAMPLE_GAP_US: u64 = 500_000;
+/// clocks instead of feeding them. Raised from 500 ms to 1.5 s so single
+/// gameplay hitches on 4 GB laptops do not wipe `over_since` before stage 1.
+const SAMPLE_GAP_US: u64 = 1_500_000;
+/// Periodic status log interval (ms).
+const STATUS_INTERVAL_MS: u64 = 30_000;
+/// Present-tick fallback engages only if no ORIGIN tick arrived in this long.
+const ORIGIN_STALE_US: u64 = 2_000_000;
 
 static SINK: OnceLock<fn(f32, f32)> = OnceLock::new();
 static DISABLED: OnceLock<bool> = OnceLock::new();
@@ -27,14 +32,29 @@ static DISABLED: OnceLock<bool> = OnceLock::new();
 /// The time between the last two `ORIGIN` waits, in microseconds (process
 /// clock), so [`record_origin_tick`] can turn two ticks into a frame cost.
 static ORIGIN_LAST_US: AtomicU64 = AtomicU64::new(0);
+static PRESENT_LAST_US: AtomicU64 = AtomicU64::new(0);
 /// The exponential average of recent frame costs, 0 when unset or reset.
 static EMA_US: AtomicU64 = AtomicU64::new(0);
+static SAMPLES: AtomicU64 = AtomicU64::new(0);
+static GAPS: AtomicU64 = AtomicU64::new(0);
+static ORIGIN_TICKS: AtomicU64 = AtomicU64::new(0);
+static PRESENT_FALLBACK_TICKS: AtomicU64 = AtomicU64::new(0);
+static LAST_STATUS_MS: AtomicU64 = AtomicU64::new(0);
 
 static GOVERNOR: Mutex<Governor> = Mutex::new(Governor::new());
 
-fn process_millis() -> u64 {
+fn process_micros() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+}
+
+fn process_millis() -> u64 {
+    process_micros() / 1_000
+}
+
+fn stage_scales(stage: usize, ultra_low: bool) -> (f32, f32) {
+    let table: &[(f32, f32)] = if ultra_low { &vicecry_core::smooth16::ULTRA_LOW_STAGES } else { &STAGES };
+    table[stage.min(table.len() - 1)]
 }
 
 fn is_disabled_value(raw: Option<&str>) -> bool {
@@ -69,15 +89,21 @@ pub fn sample_frame(frame_us: u64) {
         note_gap();
         return;
     }
+    SAMPLES.fetch_add(1, Ordering::Relaxed);
     let ema = ema_step(EMA_US.load(Ordering::Relaxed), frame_us);
     EMA_US.store(ema, Ordering::Relaxed);
     let pace = pace_us();
     let now_ms = process_millis();
-    let update = GOVERNOR.lock().ok().and_then(|mut state| {
-        let stage_before = state.stage;
-        let published = state.evaluate_next(ema, pace, now_ms)?;
-        Some((stage_before, state.stage, published))
-    });
+    let ultra_low = crate::cardmem::ultra_low_budget();
+    let (update, stage_now) = match GOVERNOR.lock() {
+        Ok(mut state) => {
+            let stage_before = state.stage;
+            let published = state.evaluate_next_for(ema, pace, now_ms, ultra_low);
+            let update = published.map(|s| (stage_before, state.stage, s));
+            (update, state.stage)
+        }
+        Err(_) => return,
+    };
     if let Some((stage_before, stage_after, (crowd, traffic))) = update {
         tracing::info!(
             stage = stage_after,
@@ -85,16 +111,41 @@ pub fn sample_frame(frame_us: u64) {
             traffic,
             ema_ms = ema / 1000,
             pace_ms = pace / 1000,
+            ultra_low,
             climbed = stage_after > stage_before,
             "smooth16: crowd governor scaled ambient density for the frame pace"
         );
         sink(crowd, traffic);
+    }
+    let last_status = LAST_STATUS_MS.load(Ordering::Relaxed);
+    if (last_status == 0 || now_ms.saturating_sub(last_status) >= STATUS_INTERVAL_MS)
+        && LAST_STATUS_MS
+            .compare_exchange(last_status, now_ms.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        let (crowd, traffic) = stage_scales(stage_now, ultra_low);
+        tracing::info!(
+            stage = stage_now,
+            crowd,
+            traffic,
+            ema_ms = ema / 1000,
+            pace_ms = pace / 1000,
+            ultra_low,
+            samples = SAMPLES.load(Ordering::Relaxed),
+            gaps = GAPS.load(Ordering::Relaxed),
+            origin_ticks = ORIGIN_TICKS.load(Ordering::Relaxed),
+            present_fallback_ticks = PRESENT_FALLBACK_TICKS.load(Ordering::Relaxed),
+            sink_set = SINK.get().is_some(),
+            disabled = disabled(),
+            "smooth16: status"
+        );
     }
 }
 
 /// A load or pause ended: forget the pace so a long stall does not count as
 /// sustained overshoot.
 pub fn note_gap() {
+    GAPS.fetch_add(1, Ordering::Relaxed);
     EMA_US.store(0, Ordering::Relaxed);
     if let Ok(mut state) = GOVERNOR.lock() {
         state.over_since = None;
@@ -103,11 +154,32 @@ pub fn note_gap() {
 }
 
 /// Turns one `ORIGIN` frame-event tick into a frame cost and feeds it to the
-/// governor. Called by [`crate::frame::wait`] on the pace thread.
+/// governor. Called by [`crate::frame::wait`] whenever an `ORIGIN` token is issued.
 pub fn record_origin_tick() {
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    let now_us = START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64;
+    let now_us = process_micros();
+    ORIGIN_TICKS.fetch_add(1, Ordering::Relaxed);
     let previous = ORIGIN_LAST_US.swap(now_us, Ordering::Relaxed);
+    if previous == 0 {
+        return;
+    }
+    let frame_us = now_us.saturating_sub(previous);
+    if frame_us > SAMPLE_GAP_US {
+        note_gap();
+    } else {
+        sample_frame(frame_us);
+    }
+}
+
+/// Present-thread fallback: feeds `sample_frame` only when no `ORIGIN` tick
+/// has fired for over [`ORIGIN_STALE_US`] (2 s).
+pub fn record_present_tick() {
+    let now_us = process_micros();
+    let last_origin = ORIGIN_LAST_US.load(Ordering::Relaxed);
+    if last_origin != 0 && now_us.saturating_sub(last_origin) < ORIGIN_STALE_US {
+        return;
+    }
+    PRESENT_FALLBACK_TICKS.fetch_add(1, Ordering::Relaxed);
+    let previous = PRESENT_LAST_US.swap(now_us, Ordering::Relaxed);
     if previous == 0 {
         return;
     }
@@ -121,7 +193,11 @@ pub fn record_origin_tick() {
 
 /// The scales the governor holds right now (for diagnostics).
 pub fn scales() -> (f32, f32) {
-    GOVERNOR.lock().map(|state| state.scales()).unwrap_or((1.0, 1.0))
+    let ultra_low = crate::cardmem::ultra_low_budget();
+    GOVERNOR
+        .lock()
+        .map(|state| stage_scales(state.stage, ultra_low))
+        .unwrap_or((1.0, 1.0))
 }
 
 // Re-exported for parity with the core ladder's constants in diagnostics.
@@ -149,6 +225,32 @@ mod tests {
     fn the_ema_helper_matches_the_core_definition() {
         assert_eq!(ema_step(0, 100_000), 100_000);
         assert_eq!(ema_step(ema_step(0, 62_500), 125_000), 62_500 - 7_812 + 15_625);
+    }
+
+    #[test]
+    fn ultra_low_scales_down_at_80_to_120ms_across_20_30_40_and_unpaced() {
+        for pace_us in [50_000u32, 33_333, 25_000, 0] {
+            let mut state = Governor::new();
+            let mut fired = Vec::new();
+            let mut now_ms = 0u64;
+            for _ in 0..80 {
+                if let Some(scales) = state.evaluate_next_for(105_000, pace_us, now_ms, true) {
+                    fired.push((state.stage, scales));
+                }
+                now_ms += 105;
+            }
+            assert!(
+                !fired.is_empty(),
+                "governor must fire at 105 ms frame time with pace_us={pace_us}"
+            );
+            assert!(
+                state.stage >= 2,
+                "governor should climb past stage 1 with sustained 105 ms frames (pace_us={pace_us}, stage={})",
+                state.stage
+            );
+            let (crowd, traffic) = stage_scales(state.stage, true);
+            assert!(crowd < 0.75 && traffic < 0.80, "expected meaningful scale-down, got ({crowd}, {traffic})");
+        }
     }
 
     #[test]

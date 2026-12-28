@@ -2282,8 +2282,21 @@ pub(crate) const HITCH_HEAPFEED: usize = 8;
 pub(crate) const HITCH_PSO_WAIT: usize = 9;
 /// Aggregate CPU residency fence waits, charged to the frame where each completes.
 pub(crate) const HITCH_RESIDENCY: usize = 10;
-static HITCH_US: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+/// Time from previous `present()` return to next `present()` entry (title CPU + submit work outside `present`).
+pub(crate) const HITCH_TITLE_GAP: usize = 11;
+/// Time spent in `dlss::nr::present` inside `present()`.
+pub(crate) const HITCH_RESIZE_NR: usize = 12;
+/// Time spent acquiring swap-chain back buffer and waiting on `oldest_excess_flight` in `present()`.
+pub(crate) const HITCH_SWAP_ACQUIRE: usize = 13;
+static HITCH_US: [std::sync::atomic::AtomicU64; 14] = [const { std::sync::atomic::AtomicU64::new(0) }; 14];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_PRESENT_END_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn monotonic_us() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+}
 
 /// Counted with the reports off too: [`crate::reflex::frame_load`] reads
 /// the frame's waits.
@@ -2564,6 +2577,19 @@ fn selected_driver_labels_preserve_raw_umd_and_adapter_identity() {
 }
 
 #[test]
+fn parse_dred_mode_handles_off_hw_and_on() {
+    for off in [None, Some(""), Some("  "), Some("0"), Some("off"), Some("OFF"), Some("false"), Some("no")] {
+        assert_eq!(parse_dred_mode(off), DredMode::Off, "expected Off for {off:?}");
+    }
+    for hw in [Some("hw"), Some(" HW ")] {
+        assert_eq!(parse_dred_mode(hw), DredMode::HwOnly, "expected HwOnly for {hw:?}");
+    }
+    for full in [Some("1"), Some("on"), Some("true"), Some("full")] {
+        assert_eq!(parse_dred_mode(full), DredMode::Full, "expected Full for {full:?}");
+    }
+}
+
+#[test]
 fn only_gameplay_without_xess_fg_loads_streamline() {
     assert!(HostUse::Gameplay.needs_streamline(false));
     assert!(!HostUse::Gameplay.needs_streamline(true));
@@ -2841,7 +2867,7 @@ fn checked_device(
         // NVIDIA's interposers and profile must be ready before its device.
         static PREPARE: std::sync::Once = std::sync::Once::new();
         PREPARE.call_once(|| {
-            if usage == HostUse::Gameplay {
+            if usage == HostUse::Gameplay && !crate::streamline::skipped_for_native() {
                 crate::streamline::load_mfg_unlocker();
                 crate::streamline::load_dlss_int8();
             }
@@ -3160,7 +3186,7 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             tracing::info!(min = o1.WaveLaneCountMin, max, "host device: wave lanes");
         }
         if policy.vendor == crate::vendor::Vendor::Nvidia {
-            if usage.needs_streamline(crate::xefg::on()) {
+            if usage.needs_streamline(crate::xefg::on()) && !crate::streamline::skipped_for_native() {
                 crate::streamline::init(&device);
             }
             #[cfg(feature = "aftermath")]
@@ -4849,20 +4875,35 @@ fn record_twin_copy(
 /// without, the program of each of the title's draws and dispatches
 /// ([`HostList::note_program`]), so the report of either names the programs
 /// the card stood in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DredMode {
+    Off,
+    HwOnly,
+    Full,
+}
+
+pub(crate) fn parse_dred_mode(raw: Option<&str>) -> DredMode {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("0") | Some("off") | Some("false") | Some("no") => DredMode::Off,
+        Some("hw") => DredMode::HwOnly,
+        Some(_) => DredMode::Full,
+    }
+}
+
+fn dred_mode() -> DredMode {
+    static MODE: OnceLock<DredMode> = OnceLock::new();
+    *MODE.get_or_init(|| parse_dred_mode(std::env::var("VICECRY_D3D12_DRED").ok().as_deref()))
+}
+
 pub(crate) fn dred_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("VICECRY_D3D12_DRED")
-            .is_some_and(|v| !v.to_string_lossy().trim().eq_ignore_ascii_case("hw"))
-    })
+    dred_mode() == DredMode::Full
 }
 
 /// Hardware DRED (auto-breadcrumbs + page-fault allocation data + resource
 /// names) without disabling `fold_barriers` / `can_park` or emitting markers:
 /// enabled by either `VICECRY_D3D12_DRED=1` or `VICECRY_D3D12_DRED=hw`.
 pub(crate) fn dred_hw_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICECRY_D3D12_DRED").is_some())
+    dred_mode() != DredMode::Off
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -18386,6 +18427,9 @@ impl Meter {
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
                     residency_ms = format_args!("{:.1}", h_us[HITCH_RESIDENCY] as f64 / 1e3),
+                    title_gap_ms = format_args!("{:.1}", h_us[HITCH_TITLE_GAP] as f64 / 1e3),
+                    resize_nr_ms = format_args!("{:.1}", h_us[HITCH_RESIZE_NR] as f64 / 1e3),
+                    swap_acq_ms = format_args!("{:.1}", h_us[HITCH_SWAP_ACQUIRE] as f64 / 1e3),
                     copies_ms = format_args!("{:.1}", copies[0] as f64 / 1e3),
                     copies_mb = format_args!("{:.2}", copies[1] as f64 / 1e6),
                     copyback_ms = format_args!("{:.1}", back[0] as f64 / 1e3),
@@ -18811,6 +18855,11 @@ impl Host {
         frame: u64,
     ) -> Option<bool> {
         let _zone = vicecry_tracy::zone!("present: copy and Present");
+        let present_enter_us = monotonic_us();
+        let prev_end_us = LAST_PRESENT_END_US.load(Ordering::Relaxed);
+        if prev_end_us != 0 && present_enter_us > prev_end_us {
+            note_hitch_us(HITCH_TITLE_GAP, present_enter_us - prev_end_us);
+        }
         let texture = &shown.texture;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
@@ -18922,7 +18971,9 @@ impl Host {
         }
         // Select one scene for generation, both warp paths, readbacks and direct
         // presentation. The title keeps its unmodified image and temporal history.
+        let resize_nr_t0 = std::time::Instant::now();
         let enhanced = crate::dlss::nr::present(self, shown, size, format);
+        note_hitch_us(HITCH_RESIZE_NR, resize_nr_t0.elapsed().as_micros() as u64);
         let shown = enhanced.as_deref().unwrap_or(shown);
         let texture = &shown.texture;
         // Frame generation shows the frame itself, behind the frames it
@@ -18943,6 +18994,7 @@ impl Host {
         }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
+            let swap_acq_t0 = std::time::Instant::now();
             let index = p.swap_chain.GetCurrentBackBufferIndex();
             let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
@@ -18970,6 +19022,7 @@ impl Host {
             } else {
                 None
             };
+            note_hitch_us(HITCH_SWAP_ACQUIRE, swap_acq_t0.elapsed().as_micros() as u64);
             let copy = match slot {
                 Some(i) => &p.ahead[i].0,
                 None => &p.copy,
@@ -19119,6 +19172,8 @@ impl Host {
                     present_ahead(flown, air, called.elapsed());
                 }
             }
+            LAST_PRESENT_END_US.store(monotonic_us(), Ordering::Relaxed);
+            crate::smooth::record_present_tick();
             p.meter.frame(p.hwnd);
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));

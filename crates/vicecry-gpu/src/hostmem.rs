@@ -51,6 +51,35 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
+/// Sub-category counters for cumulative `Pool::Textures` allocations (one-time
+/// steady-state breakdown log, zero per-frame overhead).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum TextureKind {
+    DepthPlaneTwin = 0,
+    DepthTwin = 1,
+    HostTexture = 2,
+    UavBuf = 3,
+    OverlayCopy = 4,
+}
+
+static TEXTURE_KIND_BYTES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static TEXTURE_KIND_COUNT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+pub(crate) fn note_texture_kind(kind: TextureKind, bytes: u64) {
+    TEXTURE_KIND_BYTES[kind as usize].fetch_add(bytes, Ordering::Relaxed);
+    TEXTURE_KIND_COUNT[kind as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn texture_kind_totals() -> [(u64, u64); 5] {
+    std::array::from_fn(|i| {
+        (
+            TEXTURE_KIND_BYTES[i].load(Ordering::Relaxed),
+            TEXTURE_KIND_COUNT[i].load(Ordering::Relaxed),
+        )
+    })
+}
+
 /// What memory is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]

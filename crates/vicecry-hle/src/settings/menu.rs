@@ -36,6 +36,8 @@ pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
 /// F7 switches the `first_person` option even when the menu is closed.
 pub const FIRST_PERSON: u32 = 0x200;
+/// F12 switches `neural_rendering` (DLSS 5) live even when the menu is closed.
+pub const NEURAL_RENDERING: u32 = 0x800;
 /// Keep each host slot and the selected HID input distinct from Escape
 /// until we compute navigation edges. Only the closing sources get a hold.
 pub(crate) const PAD_BACK: u32 = 0x400;

@@ -1,6 +1,6 @@
 html, body {
   margin: 0;
-  background: #0c0b0a;
+  background: #060911;
 }
 
 .boot-splash {
@@ -9,17 +9,27 @@ html, body {
   z-index: 9999;
   display: grid;
   place-items: center;
-  background: linear-gradient(180deg, var(--bg-elevated, #141210), var(--bg, #0c0b0a) 55%);
+  background:
+    radial-gradient(ellipse 65% 48% at 50% 42%, rgba(212, 175, 100, 0.12), transparent 72%),
+    linear-gradient(180deg, #090e1c 0%, #060911 65%);
   opacity: 1;
+  transition: opacity 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.boot-splash.is-leaving {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .boot-splash-lockup {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 18px;
+  gap: 14px;
   user-select: none;
   pointer-events: none;
+  z-index: 2;
 }
 
 .boot-splash-mark {
@@ -31,8 +41,92 @@ html, body {
 
 .boot-splash-word {
   font: italic 900 34px/1 Archivo, system-ui, sans-serif;
-  letter-spacing: 0.04em;
-  color: var(--fg, #f5f2ee);
+  letter-spacing: 0.05em;
+  color: #f4efe4;
+}
+
+.boot-splash-tag,
+.boot-splash-progress,
+.boot-splash-burst {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * Sleek Silvester intro splash — midnight navy + champagne gold (~2.2 s)
+ * Click, Space, Enter, or Esc skips immediately.
+ * ------------------------------------------------------------------------- */
+.boot-splash.is-silvester {
+  background:
+    radial-gradient(ellipse 68% 52% at 50% 40%, rgba(218, 182, 106, 0.16), transparent 68%),
+    radial-gradient(ellipse 46% 32% at 50% 98%, rgba(212, 175, 100, 0.10), transparent 70%),
+    linear-gradient(180deg, #090f1f 0%, #060911 60%, #04060b 100%);
+  overflow: hidden;
+}
+
+.boot-splash.is-silvester .boot-splash-mark {
+  width: 136px;
+  height: 136px;
+  filter: drop-shadow(0 0 22px rgba(230, 201, 138, 0.34));
+  animation: silvester-mark-rise 720ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.boot-splash.is-silvester .boot-splash-mark .mark {
+  fill: #e6c98a;
+}
+
+.boot-splash.is-silvester .boot-splash-word {
+  animation: silvester-word-fade 760ms 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.boot-splash.is-silvester .boot-splash-tag {
+  display: block;
+  font: 600 11px/1 Archivo, system-ui, sans-serif;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: rgba(230, 201, 138, 0.84);
+  animation: silvester-word-fade 780ms 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.boot-splash.is-silvester .boot-splash-progress {
+  display: block;
+  width: 120px;
+  height: 1.5px;
+  margin-top: 8px;
+  border-radius: 999px;
+  background: rgba(230, 201, 138, 0.16);
+  overflow: hidden;
+}
+
+.boot-splash.is-silvester .boot-splash-progress i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, transparent, #e6c98a, #fff6e0);
+  animation: silvester-bar 1900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Subtle geometric champagne starburst halo behind crest */
+.boot-splash.is-silvester .boot-splash-burst {
+  display: block;
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: 460px;
+  height: 460px;
+  margin: -230px 0 0 -230px;
+  border-radius: 50%;
+  background:
+    repeating-conic-gradient(
+      from 0deg,
+      rgba(230, 201, 138, 0.11) 0deg 1.2deg,
+      transparent 1.2deg 15deg
+    );
+  -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.25) 45%, transparent 72%);
+  mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.25) 45%, transparent 72%);
+  animation: silvester-burst 2100ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  pointer-events: none;
+  z-index: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -40,4 +134,25 @@ html, body {
   .boot-splash:not(.is-playing) .boot-splash-word {
     opacity: 0;
   }
+}
+
+@keyframes silvester-mark-rise {
+  from { opacity: 0; transform: translateY(10px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes silvester-word-fade {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes silvester-bar {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes silvester-burst {
+  0% { opacity: 0; transform: scale(0.35) rotate(-8deg); }
+  35% { opacity: 0.9; transform: scale(1) rotate(2deg); }
+  100% { opacity: 0; transform: scale(1.22) rotate(8deg); }
 }

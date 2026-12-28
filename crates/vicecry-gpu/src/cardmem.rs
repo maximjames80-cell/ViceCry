@@ -126,7 +126,13 @@ impl Figures {
     /// of it, at least [`MARGIN_LEAST`].
     /// (the upstream fork PR #5691.)
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        // Ultra-low tier (a 4 GB laptop card such as the RTX 3050 Ti, whose
+        // DXGI budget is typically ~3.3-3.8 GB, or any launch capped there):
+        // keep a larger margin so caches are dropped and far textures thinned
+        // before the use reaches the budget and WDDM starts paging to shared
+        // memory. Render resolution is not touched.
+        let least = if ultra_low_budget_value(self.budget) { ULTRA_LOW_MARGIN } else { MARGIN_LEAST };
+        self.budget.saturating_sub((self.budget / 32).max(least))
     }
 
     /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
@@ -162,6 +168,23 @@ impl Figures {
 /// room.)
 /// (the upstream fork PR #5691.)
 const MARGIN_LEAST: u64 = 160 << 20;
+/// The least margin on the ultra-low tier (raised to 384 MiB so pressure
+/// sheds textures before WDDM starts paging to shared system memory).
+pub(crate) const ULTRA_LOW_MARGIN: u64 = 384 << 20;
+/// Budgets at or under this are the ultra-low tier: 4 GB cards (their DXGI
+/// budget stays under ~4 GB) and launches capped to 4 GB or less. A 6 GB
+/// laptop's budget (about 5.1 GB) stays on the previous policy.
+pub(crate) const ULTRA_LOW_BUDGET: u64 = 4608 << 20;
+
+pub(crate) fn ultra_low_budget_value(budget: u64) -> bool {
+    budget != 0 && budget <= ULTRA_LOW_BUDGET
+}
+
+/// Whether this run's card budget is on the ultra-low tier.
+#[allow(dead_code)]
+pub(crate) fn ultra_low_budget() -> bool {
+    figures().is_some_and(|f| ultra_low_budget_value(f.budget))
+}
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
@@ -355,7 +378,9 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 /// nearest band stays whole).
 const CARD_OVER_MOST: u32 = 2;
 const RAISE_FRAMES: u32 = 8;
+const RAISE_FRAMES_ULTRA_LOW: u32 = 2;
 const LOWER_FRAMES: u32 = 150;
+const LOWER_FRAMES_ULTRA_LOW: u32 = 300;
 const BOUNCE_FRAMES: u32 = 300;
 const MOST_BOUNCES: u32 = 3;
 
@@ -370,20 +395,35 @@ impl Pressure {
     const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
 
     /// Steps by one frame's figures; the new level if it changed.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
+        self.step_mode(s, false)
+    }
+
+    /// Steps with an optional ultra-low VRAM cadence: jumps straight to
+    /// `floor` after 2 hot frames when over budget on a <= 4.5 GiB card
+    /// (instead of waiting 32 frames while thrashing at 7 FPS), and holds
+    /// relief longer before stepping back down.
+    pub(crate) fn step_mode(&mut self, s: Sample, ultra_low: bool) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
         // Use the same floor for raising and recovery. A return to the
         // margin allows levels 4 and 3 to unwind while still holding 2.
         let floor = if s.refused > 0 { MOST_PRESSURE } else { s.card_floor.unwrap_or(0) };
+        let raise_after = if ultra_low { RAISE_FRAMES_ULTRA_LOW } else { RAISE_FRAMES };
+        let lower_after = if ultra_low { LOWER_FRAMES_ULTRA_LOW } else { LOWER_FRAMES };
         if self.level < floor {
             self.calm = 0;
             self.hot += 1;
-            if self.hot >= RAISE_FRAMES {
+            if self.hot >= raise_after {
                 self.hot = 0;
                 if self.since_lower <= BOUNCE_FRAMES {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
                 }
-                self.level += 1;
+                self.level = if ultra_low && floor == MOST_PRESSURE {
+                    MOST_PRESSURE
+                } else {
+                    self.level + 1
+                };
                 return Some(self.level);
             }
             return None;
@@ -394,7 +434,7 @@ impl Pressure {
             return None;
         }
         self.calm += 1;
-        if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
+        if self.level > 0 && self.calm >= lower_after << self.bounces {
             self.calm = 0;
             self.level -= 1;
             self.since_lower = 0;
@@ -493,7 +533,8 @@ pub(crate) fn pressure_tick(frame: u64) {
     let card_floor = valid_card.map(|f| f.pressure_floor());
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
-    if let Some(level) = p.step(Sample { refused: shortage, pool_milli, card_floor }) {
+    let ultra_low = valid_card.is_some_and(|f| ultra_low_budget_value(f.budget));
+    if let Some(level) = p.step_mode(Sample { refused: shortage, pool_milli, card_floor }, ultra_low) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -575,6 +616,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
             (pooled, taken.saturating_sub(all.saturating_sub(pooled)), Some(pool_free_mb(pools)))
         });
     let [moved, moved_bytes, dropped, no_room] = crate::mips::compacted();
+    let mip_drop = crate::mips::loaded_mip_drop_stats();
     let a = crate::hostmem::now();
     let pools = a
         .largest(crate::hostmem::Place::Card)
@@ -618,6 +660,16 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         moved_mb = mb(moved_bytes),
         dropped,
         no_room,
+        loaded_mips_dropped = mip_drop.dropped,
+        loaded_mips_saved_est_mb = mb(mip_drop.saved_est_bytes),
+        loaded_mips_skip_not_ultra = mip_drop.skip_not_ultra,
+        loaded_mips_skip_writable = mip_drop.skip_writable,
+        loaded_mips_skip_non_bc = mip_drop.skip_non_bc,
+        loaded_mips_skip_small = mip_drop.skip_small,
+        loaded_mips_skip_prefix = mip_drop.skip_prefix,
+        loaded_mips_skip_single = mip_drop.skip_single_mip,
+        loaded_mips_skip_array = mip_drop.skip_array,
+        loaded_mips_skip_format = mip_drop.skip_format,
         pool_mb = mb(pool),
         pool_budget_mb = mb(pool_budget),
         refused,
@@ -648,6 +700,30 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         compactions_abandoned = rt.compactions_abandoned,
         "card memory summary"
     );
+    // One-time steady-state breakdown of Pool::Textures cumulative allocs +
+    // AliasPool / Geometry live MB once streaming reaches gameplay (>= 400 MiB).
+    static BREAKDOWN_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if mb(a.pools[crate::hostmem::Pool::Streamed as usize][crate::hostmem::Place::Card as usize]) >= 400
+        && !BREAKDOWN_LOGGED.swap(true, Relaxed)
+    {
+        let t = crate::hostmem::texture_kind_totals();
+        tracing::info!(
+            textures_live_mb = mb(a.pools[crate::hostmem::Pool::Textures as usize][crate::hostmem::Place::Card as usize]),
+            alias_pool_live_mb = mb(a.pools[crate::hostmem::Pool::AliasPool as usize][crate::hostmem::Place::Card as usize]),
+            geometry_live_mb = mb(a.pools[crate::hostmem::Pool::Geometry as usize][crate::hostmem::Place::Card as usize]),
+            depth_plane_twin_cum_mb = mb(t[0].0),
+            depth_plane_twin_n = t[0].1,
+            depth_twin_cum_mb = mb(t[1].0),
+            depth_twin_n = t[1].1,
+            host_texture_cum_mb = mb(t[2].0),
+            host_texture_n = t[2].1,
+            uav_buf_cum_mb = mb(t[3].0),
+            uav_buf_n = t[3].1,
+            overlay_copy_cum_mb = mb(t[4].0),
+            overlay_copy_n = t[4].1,
+            "pool breakdown (one-time steady state; cumulative TextureKind allocs)"
+        );
+    }
     // VICECRY_LOG_STREAM_PRESSURE=1 adds placement counters to the regular
     // pressure diagnostics without changing the pressure policy.
     #[cfg(feature = "diagnostics")]
@@ -753,7 +829,18 @@ fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 
         None if upscaler => 768 << 20,
         None => 512 << 20,
     };
-    (budget / 10 * 8).saturating_sub(room).max(budget / 2)
+    let cap = (budget / 10 * 8).saturating_sub(room).max(budget / 2);
+    // Ultra-low tier (Build 10): host copies of title buffers and mapped
+    // windows are placeable in the PC's memory, which the card reads over the
+    // bus. Build 9 showed 30% (~1,011 MiB) still let Copies grow to 410 MiB
+    // during early load and push card_mb to 4,873 MiB. Tightly cap Copies at
+    // ~3% (64..96 MiB, <= budget/10) so render targets, geometry, and textures
+    // stay in dedicated VRAM without PCIe thrash. Explicit VICECRY_COPY_ADMIT_RESERVE_MB wins.
+    if reserve.is_none() && ultra_low_budget_value(budget) {
+        let tight = (budget * 3 / 100).clamp(64 << 20, 96 << 20).min(budget / 10);
+        return cap.min(tight);
+    }
+    cap
 }
 
 /// Nonblocking recheck for the shadow owner. The caller owns the mode
@@ -1111,7 +1198,8 @@ mod tests {
                 assert_eq!(f.target(), budget - budget / 32);
             }
         }
-        assert_eq!(copy_placement_cap(GIB, true, None), GIB / 2);
+        assert_eq!(copy_placement_cap(GIB, true, None), 64 << 20);
+        assert_eq!(copy_placement_cap(3300 << 20, false, None), 96 << 20);
     }
 
     #[test]
@@ -1276,7 +1364,10 @@ mod tests {
         // A 6 GB laptop's budget: 5226 MB, the target 163 MB under it.
         assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 32 - 1);
         // A small budget keeps the least margin.
-        assert_eq!(f(4096 << 20).target(), (4096 - 160) << 20);
+        // A 4 GB budget is on the ultra-low tier: a 256 MB least margin.
+        assert_eq!(f(4096 << 20).target(), (4096 - 256) << 20);
+        assert_eq!(f(4608 << 20).target(), (4608 - 256) << 20);
+        assert_eq!(f(4609 << 20).target(), (4609 - 160) << 20);
         // A large one a thirty-second.
         assert_eq!(f(16 << 30).target(), (16 << 30) - (512 << 20));
     }

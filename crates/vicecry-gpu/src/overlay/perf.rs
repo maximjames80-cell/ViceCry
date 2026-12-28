@@ -175,7 +175,8 @@ fn pools(account: &crate::hostmem::Account, used: u64) -> Vec<vicecry_overlay::P
             Pool::RayReconstruction => "Ray Reconstruction",
             Pool::Upload => "Upload",
             Pool::ReadBack => "Readback",
-            Pool::FedHeap | Pool::Diagnostics | Pool::AliasPool => continue,
+            Pool::AliasPool => "Alias pool",
+            Pool::FedHeap | Pool::Diagnostics => continue,
         };
         entries.push(vicecry_overlay::Pool { name: name.into(), bytes });
         other -= bytes;

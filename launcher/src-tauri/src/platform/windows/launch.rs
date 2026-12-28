@@ -34,6 +34,13 @@ impl LaunchContext {
         None
     }
     pub(crate) fn play(&self, cmd: &mut Command, c: &Config) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS: keeps gameplay
+            // threads responsive ahead of background desktop apps (no GPU OC).
+            cmd.creation_flags(0x0800_0000 | 0x0000_8000);
+        }
         cmd.arg("run")
             .arg(c.paths.game_dir.join(GAME_EXE))
             .arg("--execute");

@@ -362,6 +362,649 @@ pub(crate) fn apply_profile(text: &str, values: &Values) -> Result<String> {
     rewrite(text, &changes)
 }
 
+/// Build 5 native 1280x800 4 GB defaults — every enum value verified against
+/// `crates/vicecry-game/src/settings.rs`. Controls, audio, language, saves and
+/// path settings are never touched.
+const BUILD5_4GB_MIGRATION: &[(&str, &str)] = &[
+    ("upscaler", "off"),
+    ("upscaler_mode", "native"),
+    ("scaling_mode", "1/1"),
+    ("frame_generation", "off"),
+    ("frame_rate", "20"),
+    ("desired_fps", "30"),
+    ("global_illumination_quality", "low"),
+    ("lighting_quality", "low"),
+    ("water_quality", "low"),
+    ("alpha_transmission", "low"),
+    ("water_lighting_quality", "low"),
+    ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"),
+    ("water_tessellation_quality", "low"),
+    ("timecycle_quality", "low"),
+    ("rt_directional_shadows", "low"),
+    ("rt_local_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    ("lod_scale", "0.5"),
+    ("grass_lod", "0.25"),
+    ("crowd_density", "25%"),
+    ("traffic_density", "25%"),
+];
+
+const BUILD5_MIGRATION_MARKER: &str = ".build5-4gb-migrated";
+
+/// Safe, idempotent, one-time migration for existing `settings.ini` files on
+/// `<= 4.5 GiB` / `small_budget` systems. Creates `settings.ini.bak-build5`
+/// (if absent) before changing anything, logs every changed key, and writes a
+/// marker file so future launches respect user overrides.
+pub fn migrate_build5_4gb(data_dir: &Path) -> Result<Vec<String>> {
+    let ini_path = path(data_dir);
+    let Some(dir) = ini_path.parent() else {
+        return Ok(Vec::new());
+    };
+    let marker = dir.join(BUILD5_MIGRATION_MARKER);
+    if marker.exists() {
+        return Ok(Vec::new());
+    }
+    if !ini_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let current = load(data_dir)?;
+    let mut changes = Values::new();
+    let mut notes = Vec::new();
+    for &(key, target) in BUILD5_4GB_MIGRATION {
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(target));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {target}"));
+            changes.insert(key.into(), target.into());
+        }
+    }
+    if !changes.is_empty() {
+        let backup = ini_path.with_file_name("settings.ini.bak-build5");
+        if !backup.exists() {
+            fs::copy(&ini_path, &backup)?;
+        }
+        save(data_dir, &changes)?;
+    }
+    atomic_write(&marker, b"build5-4gb-v1\n")?;
+    Ok(notes)
+}
+
+/// Build 6 native 1280x800 visual-fix + aggressive GPU/VRAM migration.
+/// Runs once on top of Build 5's `.build5-4gb-migrated` install using its own
+/// marker and backup (`settings.ini.bak-build6`). Every enum value is verified
+/// against `crates/vicecry-game/src/settings.rs`. Controls, audio, language,
+/// saves, paths, and `dark_edges` (artifact warning) are never touched.
+const BUILD6_VISUAL_PERF_MIGRATION: &[(&str, &str)] = &[
+    // Keep strictly native 1280x800 (no upscaling / no frame gen).
+    ("upscaler", "off"),
+    ("upscaler_mode", "native"),
+    ("scaling_mode", "1/1"),
+    ("frame_generation", "off"),
+    ("frame_rate", "20"),
+    ("desired_fps", "30"),
+    // Photo 1 fix: restore interior GI, lighting & tone-mapping quality.
+    ("global_illumination_quality", "medium"),
+    ("lighting_quality", "medium"),
+    ("timecycle_quality", "medium"),
+    // Keep hardware RT active for interior GI probes while minimizing shadow cost.
+    ("bvh_quality", "low"),
+    ("rt_directional_shadows", "low"),
+    ("rt_local_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    // Photo 2 VRAM & driving-stutter cuts (missed by Build 5).
+    ("texture_detail", "1 level down"),
+    ("decoration_resolution_shift", "1"),
+    ("ped_max_texture_quality", "low"),
+    ("ped_prop_max_texture_quality", "low"),
+    ("vehicle_max_texture_quality", "low"),
+    ("weapon_max_texture_quality", "medium"),
+    ("texture_streaming_quality", "low"),
+    ("max_tex_upgrades_per_frame", "2"),
+    ("draw_scale", "50%"),
+    ("small_cull_threshold", "2"),
+    ("lod_scale", "0.5"),
+    ("grass_lod", "0.25"),
+    ("crowd_density", "25%"),
+    ("traffic_density", "25%"),
+    // Shadows (major GPU 100% relief).
+    ("directional_shadow_quality", "low"),
+    ("local_shadow_quality", "low"),
+    ("shadow_soft_shadows", "low"),
+    ("shadow_alpha_shadow_quality", "low"),
+    ("shadow_alpha_tinted_shadows", "off"),
+    ("shadow_grass_shadows", "low"),
+    ("shadow_long_shadows", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("world_height_shadow_quality", "0"),
+    ("directional_screen_space_shadow_quality", "0"),
+    // Volumetrics, reflections, screen-space & post-FX.
+    ("volumetrics_quality", "low"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("reflection_quality", "low"),
+    ("mirror_quality", "low"),
+    ("water_reflection_ssr", "off"),
+    ("water_reflection_res_x", "256"),
+    ("water_reflection_res_y", "128"),
+    ("ssro_sample_count", "1"),
+    ("lens_flares_screen_res_div_exponent", "4"),
+    ("vrs_enabled", "on"),
+    ("map_msaa", "off"),
+    ("depth_of_field", "off"),
+    ("motion_blur", "off"),
+    ("heat_haze", "off"),
+    ("vignette", "off"),
+    // Geometry / materials / particles / vehicles.
+    ("decal_quality", "low"),
+    ("deepsurface_quality", "low"),
+    ("fur_display_quality", "low"),
+    ("hair_gpu_memory_budget", "low"),
+    ("hair_simulation_quality", "low"),
+    ("pom_quality", "low"),
+    ("tessellation", "low"),
+    ("tree_tessellation_enabled", "off"),
+    ("tree_quality", "low"),
+    ("imposter_quality", "low"),
+    ("particle_quality", "low"),
+    ("subsurface_scatter_quality", "low"),
+    ("vehicle_hd_count", "0"),
+];
+
+const BUILD6_MIGRATION_MARKER: &str = ".build6-visual-perf-v1";
+
+/// Idempotent one-time Build 6 migration running on top of Build 5's install.
+/// Creates `settings.ini.bak-build6` (if absent) before editing, returns every
+/// changed key for logging, and writes `.build6-visual-perf-v1`.
+pub fn migrate_build6_visual_perf(data_dir: &Path) -> Result<Vec<String>> {
+    let ini_path = path(data_dir);
+    let Some(dir) = ini_path.parent() else {
+        return Ok(Vec::new());
+    };
+    let marker = dir.join(BUILD6_MIGRATION_MARKER);
+    if marker.exists() || !ini_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let current = load(data_dir)?;
+    let mut changes = Values::new();
+    let mut notes = Vec::new();
+    for &(key, target) in BUILD6_VISUAL_PERF_MIGRATION {
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(target));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {target}"));
+            changes.insert(key.into(), target.into());
+        }
+    }
+    if !changes.is_empty() {
+        let backup = ini_path.with_file_name("settings.ini.bak-build6");
+        if !backup.exists() {
+            fs::copy(&ini_path, &backup)?;
+        }
+        save(data_dir, &changes)?;
+    }
+    atomic_write(&marker, b"build6-visual-perf-v1\n")?;
+    Ok(notes)
+}
+
+/// Build 7 native 1280x800 4 GB profile: keeps hardware RT ON for clean
+/// interiors, fixes manual_mip_bias (-2 -> 0), raises frame_rate cap (20 -> 40)
+/// for 30-40 FPS peaks, and sets all aggressive non-upscaling perf/VRAM keys.
+/// Controls, audio, language, saves, paths, and dark_edges are untouched.
+const BUILD7_NATIVE_4GB_MIGRATION: &[(&str, &str)] = &[
+    // Strictly native 1280x800 (no DLSS/FSR/XeSS/upscaling/FG).
+    ("upscaler", "off"),
+    ("upscaler_mode", "native"),
+    ("scaling_mode", "1/1"),
+    ("frame_generation", "off"),
+    ("frame_rate", "40"),
+    ("desired_fps", "40"),
+    ("taa", "2"),
+    ("manual_mip_bias", "0"),
+    // Clean interiors with hardware RT active and lean shadow cost.
+    ("global_illumination_quality", "medium"),
+    ("lighting_quality", "medium"),
+    ("timecycle_quality", "medium"),
+    ("bvh_quality", "low"),
+    ("rt_directional_shadows", "low"),
+    ("rt_local_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    // VRAM & streaming relief (balanced for crisp native visuals).
+    ("texture_detail", "1 level down"),
+    ("decoration_resolution_shift", "1"),
+    ("ped_max_texture_quality", "low"),
+    ("ped_prop_max_texture_quality", "low"),
+    ("vehicle_max_texture_quality", "low"),
+    ("weapon_max_texture_quality", "medium"),
+    ("texture_streaming_quality", "low"),
+    ("max_tex_upgrades_per_frame", "2"),
+    ("draw_scale", "40%"),
+    ("small_cull_threshold", "2"),
+    ("lod_scale", "0.5"),
+    ("grass_lod", "0.25"),
+    ("vehicle_lod_bias", "0.5"),
+    ("crowd_density", "25%"),
+    ("traffic_density", "25%"),
+    // Water / alpha / shadows.
+    ("alpha_transmission", "low"),
+    ("water_quality", "low"),
+    ("water_lighting_quality", "low"),
+    ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"),
+    ("water_tessellation_quality", "low"),
+    ("directional_shadow_quality", "low"),
+    ("local_shadow_quality", "low"),
+    ("shadow_soft_shadows", "low"),
+    ("shadow_alpha_shadow_quality", "low"),
+    ("shadow_alpha_tinted_shadows", "off"),
+    ("shadow_grass_shadows", "low"),
+    ("shadow_long_shadows", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("world_height_shadow_quality", "0"),
+    ("directional_screen_space_shadow_quality", "0"),
+    // Volumetrics, reflections, screen-space & post-FX.
+    ("volumetrics_quality", "low"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("reflection_quality", "low"),
+    ("mirror_quality", "low"),
+    ("water_reflection_ssr", "off"),
+    ("water_reflection_res_x", "256"),
+    ("water_reflection_res_y", "128"),
+    ("ssro_sample_count", "1"),
+    ("lens_flares_screen_res_div_exponent", "4"),
+    ("vrs_enabled", "on"),
+    ("map_msaa", "off"),
+    ("depth_of_field", "off"),
+    ("motion_blur", "off"),
+    ("heat_haze", "off"),
+    ("vignette", "off"),
+    // Geometry / materials / particles / vehicles.
+    ("decal_quality", "low"),
+    ("deepsurface_quality", "low"),
+    ("fur_display_quality", "low"),
+    ("hair_gpu_memory_budget", "low"),
+    ("hair_simulation_quality", "low"),
+    ("pom_quality", "low"),
+    ("tessellation", "low"),
+    ("tree_tessellation_enabled", "off"),
+    ("tree_quality", "low"),
+    ("imposter_quality", "low"),
+    ("particle_quality", "low"),
+    ("subsurface_scatter_quality", "low"),
+    ("vehicle_hd_count", "0"),
+];
+
+const BUILD7_MIGRATION_MARKER: &str = ".build7-native-4gb-v1";
+
+pub struct MigrationReport {
+    pub target_path: std::path::PathBuf,
+    pub status: String,
+    pub applied: bool,
+    pub notes: Vec<String>,
+}
+
+/// Idempotent Build 7 migration that ALWAYS reports its exact target path and
+/// outcome so silent skips (like Build 5/6) can never go unnoticed.
+pub fn migrate_build7_native_4gb(data_dir: &Path) -> Result<MigrationReport> {
+    let ini_path = path(data_dir);
+    let Some(dir) = ini_path.parent() else {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: "skipped: no parent directory".into(),
+            applied: false,
+            notes: Vec::new(),
+        });
+    };
+    let marker = dir.join(BUILD7_MIGRATION_MARKER);
+    if marker.exists() {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: format!("already migrated (marker {BUILD7_MIGRATION_MARKER} present)"),
+            applied: false,
+            notes: Vec::new(),
+        });
+    }
+    if !ini_path.is_file() {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: "skipped: settings.ini does not exist yet".into(),
+            applied: false,
+            notes: Vec::new(),
+        });
+    }
+    let current = load(data_dir)?;
+    let mut changes = Values::new();
+    let mut notes = Vec::new();
+    for &(key, target) in BUILD7_NATIVE_4GB_MIGRATION {
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(target));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {target}"));
+            changes.insert(key.into(), target.into());
+        }
+    }
+    if !changes.is_empty() {
+        let backup = ini_path.with_file_name("settings.ini.bak-build7");
+        if !backup.exists() {
+            fs::copy(&ini_path, &backup)?;
+        }
+        save(data_dir, &changes)?;
+    }
+    atomic_write(&marker, b"build7-native-4gb-v1\n")?;
+    let status = format!("applied ({} changes; backup: settings.ini.bak-build7)", notes.len());
+    Ok(MigrationReport {
+        target_path: ini_path,
+        status,
+        applied: true,
+        notes,
+    })
+}
+
+/// Build 8 DLSS Ultra Quality profile for 4 GB cards (RTX 3050 Ti Laptop):
+/// keeps every Build 7 VRAM/shadow/GI relief cut while enabling DLSS Ultra Quality
+/// (0.77 render scale, mapped to NGX MaxQuality) with RCAS sharpening, FG off
+/// (Streamline skipped!), and fast CNN preset E targeting ~20 FPS.
+const BUILD8_DLSS_UQ_OVERRIDES: &[(&str, &str)] = &[
+    ("upscaler", "dlss"),
+    ("upscaler_mode", "ultra quality"),
+    ("upscaler_sharpening", "0.4"),
+    ("upscaler_sharpener", "rcas"),
+    ("frame_generation", "off"),
+    ("frame_rate", "40"),
+    ("desired_fps", "40"),
+    ("taa", "2"),
+    ("manual_mip_bias", "0"),
+];
+
+const BUILD8_MIGRATION_MARKER: &str = ".build8-dlss-uq-mods-v1";
+
+pub fn migrate_build8_dlss_uq_4gb(data_dir: &Path) -> Result<MigrationReport> {
+    let ini_path = path(data_dir);
+    let Some(dir) = ini_path.parent() else {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: "skipped: no parent directory".into(),
+            applied: false,
+            notes: Vec::new(),
+        });
+    };
+    let marker = dir.join(BUILD8_MIGRATION_MARKER);
+    if marker.exists() {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: format!("already migrated (marker {BUILD8_MIGRATION_MARKER} present)"),
+            applied: false,
+            notes: Vec::new(),
+        });
+    }
+    if !ini_path.is_file() {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: "skipped: settings.ini does not exist yet".into(),
+            applied: false,
+            notes: Vec::new(),
+        });
+    }
+    let current = load(data_dir)?;
+    let mut changes = Values::new();
+    let mut notes = Vec::new();
+    for &(key, target) in BUILD7_NATIVE_4GB_MIGRATION {
+        let effective = BUILD8_DLSS_UQ_OVERRIDES
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+            .unwrap_or(target);
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(effective));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {effective}"));
+            changes.insert(key.into(), effective.into());
+        }
+    }
+    for &(key, effective) in BUILD8_DLSS_UQ_OVERRIDES {
+        if BUILD7_NATIVE_4GB_MIGRATION.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(effective));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {effective}"));
+            changes.insert(key.into(), effective.into());
+        }
+    }
+    if !changes.is_empty() {
+        let backup = ini_path.with_file_name("settings.ini.bak-build8");
+        if !backup.exists() {
+            fs::copy(&ini_path, &backup)?;
+        }
+        save(data_dir, &changes)?;
+    }
+    atomic_write(&marker, b"build8-dlss-uq-mods-v1
+")?;
+    let status = format!("applied ({} changes; backup: settings.ini.bak-build8)", notes.len());
+    Ok(MigrationReport {
+        target_path: ini_path,
+        status,
+        applied: true,
+        notes,
+    })
+}
+
+/// Build 10 sharp native 1280x800 DLAA + <= 3.5 GB VRAM profile for 4 GB cards:
+/// - DLSS Native (DLAA at full 1280x800 internal, zero 608p pixelation)
+/// - VRS OFF (eliminates 2x2 coarse pixel blocks) & RCAS sharpening OFF
+/// - Medium foreground textures (ped/vehicle/weapon) + lod_scale=0.75 + draw_scale=50%
+/// - frame_rate=30 / desired_fps=30 for clean Smooth-16 pacing around 20+ FPS
+/// - Retains all Build 7/8/9 shadow/volumetric/water/GI/RT-hardware VRAM cuts.
+const BUILD10_NATIVE_DLAA_OVERRIDES: &[(&str, &str)] = &[
+    ("upscaler", "dlss"),
+    ("upscaler_mode", "native"),
+    ("upscaler_sharpening", "off"),
+    ("vrs_enabled", "off"),
+    ("frame_generation", "off"),
+    ("manual_mip_bias", "0"),
+    ("taa", "2"),
+    ("ped_max_texture_quality", "medium"),
+    ("vehicle_max_texture_quality", "medium"),
+    ("weapon_max_texture_quality", "medium"),
+    ("lod_scale", "0.75"),
+    ("draw_scale", "50%"),
+    ("frame_rate", "30"),
+    ("desired_fps", "30"),
+];
+
+const BUILD10_MIGRATION_MARKER: &str = ".build10-35gb-native-dlaa-v1";
+
+pub fn migrate_build10_native_dlaa_4gb(data_dir: &Path) -> Result<MigrationReport> {
+    let ini_path = path(data_dir);
+    let Some(dir) = ini_path.parent() else {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: "skipped: no parent directory".into(),
+            applied: false,
+            notes: Vec::new(),
+        });
+    };
+    let marker = dir.join(BUILD10_MIGRATION_MARKER);
+    if marker.exists() {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: format!("already migrated (marker {BUILD10_MIGRATION_MARKER} present)"),
+            applied: false,
+            notes: Vec::new(),
+        });
+    }
+    if !ini_path.is_file() {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: "skipped: settings.ini does not exist yet".into(),
+            applied: false,
+            notes: Vec::new(),
+        });
+    }
+    let current = load(data_dir)?;
+    let mut changes = Values::new();
+    let mut notes = Vec::new();
+    for &(key, target) in BUILD7_NATIVE_4GB_MIGRATION {
+        let effective = BUILD10_NATIVE_DLAA_OVERRIDES
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+            .unwrap_or(target);
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(effective));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {effective}"));
+            changes.insert(key.into(), effective.into());
+        }
+    }
+    for &(key, effective) in BUILD10_NATIVE_DLAA_OVERRIDES {
+        if BUILD7_NATIVE_4GB_MIGRATION.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(effective));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {effective}"));
+            changes.insert(key.into(), effective.into());
+        }
+    }
+    if !changes.is_empty() {
+        let backup = ini_path.with_file_name("settings.ini.bak-build10");
+        if !backup.exists() {
+            fs::copy(&ini_path, &backup)?;
+        }
+        save(data_dir, &changes)?;
+    }
+    atomic_write(&marker, b"build10-35gb-native-dlaa-v1\n")?;
+    let status = format!("applied ({} changes; backup: settings.ini.bak-build10)", notes.len());
+    Ok(MigrationReport {
+        target_path: ini_path,
+        status,
+        applied: true,
+        notes,
+    })
+}
+
+/// Build 11 downtown 20 FPS + live DLSS 5 profile for 4 GB cards:
+/// - Keeps sharp Native 1280x800 DLAA (upscaler_mode=native, vrs_enabled=off,
+///   upscaler_sharpening=off, medium ped/vehicle/weapon textures, Hardware RT ON)
+/// - Cuts dense downtown draw-call & RT-BVH load (draw_scale=40%, lod_scale=0.5,
+///   small_cull_threshold=4, vehicle_lod_bias=-0.5, bvh/rt shadows low, crowd/traffic 40%)
+/// - Pre-tunes neural_rendering_scale=50% so pressing F12 (or toggling in F10)
+///   enables DLSS 5 Neural Rendering live without 100%-scale 4 GB OOM.
+const BUILD11_DOWNTOWN_DLSS5_OVERRIDES: &[(&str, &str)] = &[
+    ("upscaler", "dlss"),
+    ("upscaler_mode", "native"),
+    ("upscaler_sharpening", "off"),
+    ("vrs_enabled", "off"),
+    ("frame_generation", "off"),
+    ("manual_mip_bias", "0"),
+    ("taa", "2"),
+    ("ped_max_texture_quality", "medium"),
+    ("vehicle_max_texture_quality", "medium"),
+    ("weapon_max_texture_quality", "medium"),
+    ("draw_scale", "40%"),
+    ("lod_scale", "0.5"),
+    ("small_cull_threshold", "4"),
+    ("vehicle_lod_bias", "-0.5"),
+    ("crowd_density", "40%"),
+    ("traffic_density", "40%"),
+    ("bvh_quality", "low"),
+    ("rt_directional_shadows", "low"),
+    ("rt_local_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("neural_rendering_scale", "50%"),
+    ("frame_rate", "30"),
+    ("desired_fps", "30"),
+];
+
+const BUILD11_MIGRATION_MARKER: &str = ".build11-downtown-20fps-dlss5-v1";
+
+pub fn migrate_build11_downtown_20fps_dlss5_4gb(data_dir: &Path) -> Result<MigrationReport> {
+    let ini_path = path(data_dir);
+    let Some(dir) = ini_path.parent() else {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: "skipped: no parent directory".into(),
+            applied: false,
+            notes: Vec::new(),
+        });
+    };
+    let marker = dir.join(BUILD11_MIGRATION_MARKER);
+    if marker.exists() {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: format!("already migrated (marker {BUILD11_MIGRATION_MARKER} present)"),
+            applied: false,
+            notes: Vec::new(),
+        });
+    }
+    if !ini_path.is_file() {
+        return Ok(MigrationReport {
+            target_path: ini_path,
+            status: "skipped: settings.ini does not exist yet".into(),
+            applied: false,
+            notes: Vec::new(),
+        });
+    }
+    let current = load(data_dir)?;
+    let mut changes = Values::new();
+    let mut notes = Vec::new();
+    for &(key, target) in BUILD7_NATIVE_4GB_MIGRATION {
+        let effective = BUILD11_DOWNTOWN_DLSS5_OVERRIDES
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+            .unwrap_or(target);
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(effective));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {effective}"));
+            changes.insert(key.into(), effective.into());
+        }
+    }
+    for &(key, effective) in BUILD11_DOWNTOWN_DLSS5_OVERRIDES {
+        if BUILD7_NATIVE_4GB_MIGRATION.iter().any(|(k, _)| *k == key) {
+            continue;
+        }
+        let prev = current.get(key).map(|s| s.trim());
+        let same = prev.is_some_and(|v| v.eq_ignore_ascii_case(effective));
+        if !same {
+            let old_label = prev.unwrap_or("<unset>");
+            notes.push(format!("{key}: {old_label} -> {effective}"));
+            changes.insert(key.into(), effective.into());
+        }
+    }
+    if !changes.is_empty() {
+        let backup = ini_path.with_file_name("settings.ini.bak-build11");
+        if !backup.exists() {
+            fs::copy(&ini_path, &backup)?;
+        }
+        save(data_dir, &changes)?;
+    }
+    atomic_write(&marker, b"build11-downtown-20fps-dlss5-v1\n")?;
+    let status = format!("applied ({} changes; backup: settings.ini.bak-build11)", notes.len());
+    Ok(MigrationReport {
+        target_path: ini_path,
+        status,
+        applied: true,
+        notes,
+    })
+}
+
 pub fn save(data_dir: &Path, changes: &Values) -> Result<Values> {
     let path = path(data_dir);
     save_with(&path, changes, |file| file.persist(&path))
@@ -402,6 +1045,187 @@ fn save_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build5_4gb_migration_backs_up_once_and_preserves_other_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let ini = path(dir);
+        let original = "global_illumination_quality = ultra\n                        upscaler = dlss\n                        upscaler_mode = native\n                        frame_rate = 40\n                        rt_directional_shadows = high\n                        crowd_density = 40%\n                        traffic_density = 25%\n                        master_volume = 80\n                        language = de\n";
+        atomic_write(&ini, original.as_bytes()).unwrap();
+
+        let notes = migrate_build5_4gb(dir).unwrap();
+        assert!(!notes.is_empty());
+        assert!(notes.iter().any(|n| n == "global_illumination_quality: ultra -> low"));
+        assert!(notes.iter().any(|n| n == "upscaler: dlss -> off"));
+        assert!(notes.iter().any(|n| n == "frame_rate: 40 -> 20"));
+        assert!(notes.iter().any(|n| n == "crowd_density: 40% -> 25%"));
+        assert!(!notes.iter().any(|n| n.starts_with("traffic_density:")));
+
+        let backup = ini.with_file_name("settings.ini.bak-build5");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+
+        let after = load(dir).unwrap();
+        assert_eq!(after["upscaler"], "off");
+        assert_eq!(after["scaling_mode"], "1/1");
+        assert_eq!(after["frame_rate"], "20");
+        assert_eq!(after["desired_fps"], "30");
+        assert_eq!(after["rt_directional_shadows"], "low");
+        assert_eq!(after["rt_local_shadows"], "low");
+        assert_eq!(after["lod_scale"], "0.5");
+        assert_eq!(after["grass_lod"], "0.25");
+        assert_eq!(after["crowd_density"], "25%");
+        assert_eq!(after["traffic_density"], "25%");
+        assert_eq!(after["master_volume"], "80");
+        assert_eq!(after["language"], "de");
+
+        // Second run is a no-op even if user raises a setting back up.
+        save(dir, &Values::from([("frame_rate".into(), "30".into())])).unwrap();
+        let second = migrate_build5_4gb(dir).unwrap();
+        assert!(second.is_empty());
+        assert_eq!(load(dir).unwrap()["frame_rate"], "30");
+    }
+
+    #[test]
+    fn build6_migration_runs_on_top_of_build5_and_preserves_user_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let ini = path(dir);
+        let original = "upscaler = off\nupscaler_mode = native\nscaling_mode = 1/1\nframe_generation = off\nglobal_illumination_quality = low\nlighting_quality = low\ntimecycle_quality = low\ndirectional_shadow_quality = ultra\nvolumetrics_quality = high\nmaster_volume = 75\nlanguage = de\ndark_edges = on\n";
+        atomic_write(&ini, original.as_bytes()).unwrap();
+        atomic_write(&ini.with_file_name(BUILD5_MIGRATION_MARKER), b"build5-4gb-v1\n").unwrap();
+
+        let notes = migrate_build6_visual_perf(dir).unwrap();
+        assert!(!notes.is_empty());
+        assert!(notes.iter().any(|n| n == "global_illumination_quality: low -> medium"));
+        assert!(notes.iter().any(|n| n == "lighting_quality: low -> medium"));
+        assert!(notes.iter().any(|n| n == "timecycle_quality: low -> medium"));
+        assert!(notes.iter().any(|n| n == "texture_detail: <unset> -> 1 level down"));
+        assert!(notes.iter().any(|n| n == "directional_shadow_quality: ultra -> low"));
+        assert!(notes.iter().any(|n| n == "volumetrics_quality: high -> low"));
+        assert!(notes.iter().any(|n| n == "vrs_enabled: <unset> -> on"));
+        assert!(!notes.iter().any(|n| n.starts_with("dark_edges:")));
+
+        let backup = ini.with_file_name("settings.ini.bak-build6");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+
+        let after = load(dir).unwrap();
+        assert_eq!(after["upscaler"], "off");
+        assert_eq!(after["scaling_mode"], "1/1");
+        assert_eq!(after["global_illumination_quality"], "medium");
+        assert_eq!(after["lighting_quality"], "medium");
+        assert_eq!(after["timecycle_quality"], "medium");
+        assert_eq!(after["texture_detail"], "1 level down");
+        assert_eq!(after["weapon_max_texture_quality"], "medium");
+        assert_eq!(after["shadow_grass_shadows"], "low");
+        assert_eq!(after["max_tex_upgrades_per_frame"], "2");
+        assert_eq!(after["dark_edges"], "on");
+        assert_eq!(after["master_volume"], "75");
+        assert_eq!(after["language"], "de");
+
+        // Second run is a no-op even after user changes a setting.
+        save(dir, &Values::from([("texture_detail".into(), "full".into())])).unwrap();
+        assert!(migrate_build6_visual_perf(dir).unwrap().is_empty());
+        assert_eq!(load(dir).unwrap()["texture_detail"], "full");
+    }
+
+    #[test]
+    fn build7_migration_reports_path_fixes_mip_bias_and_frame_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let ini = path(dir);
+        let original = "upscaler = dlss\nframe_rate = 20\nmanual_mip_bias = -2\nglobal_illumination_quality = ultra\nlighting_quality = ultra\ntimecycle_quality = ultra\nwater_reflection_res_x = 2048\nmaster_volume = 80\nlanguage = de\ndark_edges = on\n";
+        atomic_write(&ini, original.as_bytes()).unwrap();
+        atomic_write(&ini.with_file_name(BUILD5_MIGRATION_MARKER), b"build5-4gb-v1\n").unwrap();
+        atomic_write(&ini.with_file_name(BUILD6_MIGRATION_MARKER), b"build6-visual-perf-v1\n").unwrap();
+
+        let report = migrate_build7_native_4gb(dir).unwrap();
+        assert!(report.applied);
+        assert_eq!(report.target_path, ini);
+        assert!(report.notes.iter().any(|n| n == "upscaler: dlss -> off"));
+        assert!(report.notes.iter().any(|n| n == "manual_mip_bias: -2 -> 0"));
+        assert!(report.notes.iter().any(|n| n == "frame_rate: 20 -> 40"));
+        assert!(report.notes.iter().any(|n| n == "desired_fps: <unset> -> 40"));
+        assert!(report.notes.iter().any(|n| n == "global_illumination_quality: ultra -> medium"));
+        assert!(report.notes.iter().any(|n| n == "draw_scale: <unset> -> 40%"));
+        assert!(!report.notes.iter().any(|n| n.starts_with("dark_edges:")));
+
+        let backup = ini.with_file_name("settings.ini.bak-build7");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+
+        let after = load(dir).unwrap();
+        assert_eq!(after["upscaler"], "off");
+        assert_eq!(after["manual_mip_bias"], "0");
+        assert_eq!(after["frame_rate"], "40");
+        assert_eq!(after["desired_fps"], "40");
+        assert_eq!(after["global_illumination_quality"], "medium");
+        assert_eq!(after["water_reflection_res_x"], "256");
+        assert_eq!(after["master_volume"], "80");
+        assert_eq!(after["language"], "de");
+        assert_eq!(after["dark_edges"], "on");
+
+        // Second run reports already migrated without overwriting user changes.
+        save(dir, &Values::from([("frame_rate".into(), "60".into())])).unwrap();
+        let second = migrate_build7_native_4gb(dir).unwrap();
+        assert!(!second.applied);
+        assert!(second.status.contains("already migrated"));
+        assert_eq!(load(dir).unwrap()["frame_rate"], "60");
+    }
+
+    #[test]
+    fn build8_migration_enables_dlss_ultra_quality_with_rcas_and_fg_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let ini = path(dir);
+        fs::create_dir_all(ini.parent().unwrap()).unwrap();
+        fs::write(&ini, "[Graphics]\nupscaler=off\nupscaler_mode=native\nframe_generation=2x\nmanual_mip_bias=-2\n").unwrap();
+
+        let report = migrate_build8_dlss_uq_4gb(dir).unwrap();
+        assert!(report.applied);
+        assert!(report.status.contains("settings.ini.bak-build8"));
+        let saved = load(dir).unwrap();
+        assert_eq!(saved.get("upscaler").map(String::as_str), Some("dlss"));
+        assert_eq!(saved.get("upscaler_mode").map(String::as_str), Some("ultra quality"));
+        assert_eq!(saved.get("upscaler_sharpening").map(String::as_str), Some("0.4"));
+        assert_eq!(saved.get("upscaler_sharpener").map(String::as_str), Some("rcas"));
+        assert_eq!(saved.get("frame_generation").map(String::as_str), Some("off"));
+        assert_eq!(saved.get("manual_mip_bias").map(String::as_str), Some("0"));
+        assert!(ini.with_file_name("settings.ini.bak-build8").is_file());
+
+        let second = migrate_build8_dlss_uq_4gb(dir).unwrap();
+        assert!(!second.applied);
+        assert!(second.status.contains("already migrated"));
+    }
+
+    #[test]
+    fn build10_migration_sets_sharp_native_dlaa_vrs_off_and_30fps_pacing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let ini = path(dir);
+        fs::create_dir_all(ini.parent().unwrap()).unwrap();
+        fs::write(&ini, "[Graphics]\nupscaler=dlss\nupscaler_mode=ultra quality\nupscaler_sharpening=0.4\nvrs_enabled=on\nlod_scale=0.5\ndraw_scale=40%\nframe_rate=40\n").unwrap();
+
+        let report = migrate_build10_native_dlaa_4gb(dir).unwrap();
+        assert!(report.applied);
+        assert!(report.status.contains("settings.ini.bak-build10"));
+        let saved = load(dir).unwrap();
+        assert_eq!(saved.get("upscaler").map(String::as_str), Some("dlss"));
+        assert_eq!(saved.get("upscaler_mode").map(String::as_str), Some("native"));
+        assert_eq!(saved.get("upscaler_sharpening").map(String::as_str), Some("off"));
+        assert_eq!(saved.get("vrs_enabled").map(String::as_str), Some("off"));
+        assert_eq!(saved.get("ped_max_texture_quality").map(String::as_str), Some("medium"));
+        assert_eq!(saved.get("vehicle_max_texture_quality").map(String::as_str), Some("medium"));
+        assert_eq!(saved.get("weapon_max_texture_quality").map(String::as_str), Some("medium"));
+        assert_eq!(saved.get("lod_scale").map(String::as_str), Some("0.75"));
+        assert_eq!(saved.get("draw_scale").map(String::as_str), Some("50%"));
+        assert_eq!(saved.get("frame_rate").map(String::as_str), Some("30"));
+        assert_eq!(saved.get("desired_fps").map(String::as_str), Some("30"));
+        assert!(ini.with_file_name("settings.ini.bak-build10").is_file());
+
+        let second = migrate_build10_native_dlaa_4gb(dir).unwrap();
+        assert!(!second.applied);
+        assert!(second.status.contains("already migrated"));
+    }
 
     #[test]
     fn reads_and_rewrites_bom_prefixed_first_ini_key() {

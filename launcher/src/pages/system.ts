@@ -1,3 +1,4 @@
+import { renderVramBooster, wireVramBooster } from '../vram-booster'
 import { renderRunnerSetup, setupReport } from '../runner-settings'
 import { backendText } from '../backend-text'
 import { icons } from '../controls'
@@ -578,6 +579,7 @@ function renderSetup(): string {
         <button type="button" class="btn" id="setup-recheck" data-action="setup-recheck">${icons.refresh}<span>${tx('Recheck all')}</span></button>
       </div>
       ${renderHardware()}
+      ${typeof renderVramBooster === 'function' ? renderVramBooster() : ''}
       <div class="page-cols"><div class="page-main">
       <div id="play-facts" hidden></div>
       ${state.boot?.platform?.runnerChoices.length ? renderRunnerSetup() : ''}
@@ -619,6 +621,7 @@ const systemPage: Page = {
     }
     wireComponentMenus()
     drawRuntimeProgress()
+    if (typeof wireVramBooster === 'function') wireVramBooster()
   },
 }
 

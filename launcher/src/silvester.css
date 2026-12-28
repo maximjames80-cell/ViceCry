@@ -1,0 +1,131 @@
+/* ---------------------------------------------------------------------------
+ * ViceCry Silvester (New Year's Eve) — Luxury Midnight Sky & Champagne Gold
+ * Active when html[data-silvester="on"] is set. Toggled via #silvester-toggle.
+ * ------------------------------------------------------------------------- */
+
+/* Titlebar fireworks toggle — refined champagne pill */
+.silvester-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  margin-right: 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 239, 228, 0.72);
+  font: 600 11px/1 Archivo, system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 180ms ease;
+  -webkit-app-region: no-drag;
+}
+
+.silvester-toggle svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  transition: transform 260ms ease, color 180ms ease;
+}
+
+.silvester-toggle:hover {
+  border-color: rgba(230, 201, 138, 0.45);
+  color: #f4efe4;
+  background: rgba(230, 201, 138, 0.10);
+}
+
+html[data-silvester="on"] .silvester-toggle {
+  border-color: rgba(230, 201, 138, 0.50);
+  background: linear-gradient(180deg, rgba(230, 201, 138, 0.18), rgba(184, 140, 62, 0.09));
+  color: #f3dfb0;
+  box-shadow: 0 0 14px rgba(230, 201, 138, 0.14);
+}
+
+html[data-silvester="on"] .silvester-toggle:hover svg {
+  transform: rotate(22deg) scale(1.06);
+}
+
+/* Full-viewport 3D-projected interactive fireworks canvas */
+.silvester-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 420ms ease;
+}
+
+html[data-silvester="on"] .silvester-canvas {
+  opacity: 1;
+}
+
+html[data-game-running="1"] .silvester-canvas {
+  opacity: 0;
+  visibility: hidden;
+}
+
+/* Midnight obsidian / navy backdrop with subtle warm horizon warmth */
+html[data-silvester="on"] body {
+  background:
+    radial-gradient(ellipse 68% 42% at 50% 106%, rgba(212, 175, 100, 0.09), transparent 72%),
+    linear-gradient(180deg, #060911 0%, #090f1d 54%, #0d1526 100%);
+}
+
+html[data-silvester="on"] .app-frame {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+html[data-silvester="on"] .top {
+  background: linear-gradient(180deg, rgba(9, 14, 26, 0.82), rgba(9, 14, 26, 0.42));
+  border-bottom-color: rgba(230, 201, 138, 0.14);
+  backdrop-filter: blur(10px);
+}
+
+html[data-silvester="on"] .brand b {
+  color: #f6f0e2;
+  letter-spacing: 0.03em;
+}
+
+html[data-silvester="on"] .brand-mark .mark {
+  fill: #e6c98a;
+}
+
+/* Subtle champagne hairline glass panels — maximum legibility */
+html[data-silvester="on"] :is(.panel, .card, .update-banner, .notice) {
+  background: rgba(10, 15, 28, 0.78);
+  border-color: rgba(230, 201, 138, 0.14);
+  box-shadow: 0 12px 32px rgba(2, 5, 12, 0.42);
+  backdrop-filter: blur(12px);
+}
+
+html[data-silvester="on"] .actionbar {
+  background: linear-gradient(180deg, rgba(8, 12, 22, 0.65), rgba(8, 12, 22, 0.90));
+  border-top-color: rgba(230, 201, 138, 0.15);
+  backdrop-filter: blur(12px);
+}
+
+html[data-silvester="on"] .btn.primary:not(:disabled) {
+  background: linear-gradient(180deg, #ecd095 0%, #c89d4e 100%);
+  color: #0b0e14;
+  border-color: rgba(255, 244, 212, 0.45);
+  box-shadow: 0 6px 20px rgba(212, 175, 100, 0.24);
+}
+
+html[data-silvester="on"] .btn.primary:not(:disabled):hover {
+  background: linear-gradient(180deg, #f3dca7 0%, #d4ab5c 100%);
+  box-shadow: 0 8px 26px rgba(212, 175, 100, 0.34);
+}
+
+html[data-silvester="on"] .nav .slab {
+  background: rgba(230, 201, 138, 0.13);
+  border: 1px solid rgba(230, 201, 138, 0.28);
+}
+
+html[data-silvester="on"] .actionbar .rail-update-btn.has-update {
+  border-color: rgba(230, 201, 138, 0.48);
+  color: #f3dfb0;
+}

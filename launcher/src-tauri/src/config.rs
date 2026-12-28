@@ -335,7 +335,7 @@ impl Config {
                     config.launch.subrender_workers = workers.clamp(5, 8);
                     dirty = true;
                 }
-                if config.launch.rt != "hardware" {
+                if !matches!(config.launch.rt.as_str(), "hardware" | "off") {
                     config.launch.rt = "hardware".into();
                     dirty = true;
                 }

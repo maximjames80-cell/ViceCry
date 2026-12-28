@@ -497,6 +497,11 @@ impl Twin {
             }
             let texture = texture?;
             crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
+            // SAFETY: live device and texture; reads descriptor for allocation info.
+            crate::hostmem::note_texture_kind(
+                crate::hostmem::TextureKind::DepthPlaneTwin,
+                unsafe { host.device.GetResourceAllocationInfo(0, &[texture.GetDesc()]) }.SizeInBytes,
+            );
             crate::host::name(&texture, || {
                 format!("depth plane twin {}x{} f{}", d.width, d.height, d.format)
             });
@@ -629,6 +634,11 @@ fn twin_texture(
         return None;
     };
     crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
+    // SAFETY: live device and texture; reads descriptor for allocation info.
+    crate::hostmem::note_texture_kind(
+        crate::hostmem::TextureKind::DepthTwin,
+        unsafe { host.device.GetResourceAllocationInfo(0, &[texture.GetDesc()]) }.SizeInBytes,
+    );
     crate::host::name(&texture, || {
         format!("depth twin {}x{} f{}", d.width, d.height, d.format)
     });
@@ -654,6 +664,7 @@ fn twin_texture(
                 Some(&mut bytes),
             );
         }
+        crate::hostmem::note_texture_kind(crate::hostmem::TextureKind::UavBuf, bytes);
         let Some(buffer) = host.uav_buffer(crate::hostmem::Pool::Textures, bytes) else {
             TWINS[1].fetch_add(1, Relaxed);
             return None;
@@ -2769,6 +2780,11 @@ fn host_texture(
             // (One placed in the alias pool's heap is counted with the heap.)
             if !pooled.get() {
                 crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &t);
+                // SAFETY: live device and texture; reads descriptor for allocation info.
+                crate::hostmem::note_texture_kind(
+                    crate::hostmem::TextureKind::HostTexture,
+                    unsafe { host.device.GetResourceAllocationInfo(0, &[t.GetDesc()]) }.SizeInBytes,
+                );
             }
             name(&t, !casts.is_empty());
             crate::host::note_texture(what, &t);

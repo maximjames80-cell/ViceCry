@@ -144,22 +144,28 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
         ensure!((1..=MAX_RELEASE_ZIP).contains(&s.size), "Invalid installer asset size");
     }
     let latest_version = format!("{}.{}.{}", version.major, version.minor, version.patch);
+    let tag_owned = tag.to_owned();
+    let asset_url = Some(zip.browser_download_url.clone());
+    let asset_size = Some(zip.size);
+    let setup_url = setup.map(|s| s.browser_download_url.clone());
+    let setup_size = setup.map(|s| s.size);
+    let checksums_url = Some(sums.browser_download_url.clone());
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
         update_available: is_newer(CURRENT_VERSION, &latest_version),
         latest_version,
-        tag: tag.to_owned(),
+        tag: tag_owned.clone(),
         release_name: release
             .name
             .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| tag.to_owned()),
+            .unwrap_or(tag_owned),
         release_url,
         notes: release.body.unwrap_or_default(),
-        asset_url: Some(zip.browser_download_url.clone()),
-        asset_size: Some(zip.size),
-        setup_url: setup.map(|s| s.browser_download_url.clone()),
-        setup_size: setup.map(|s| s.size),
-        checksums_url: Some(sums.browser_download_url.clone()),
+        asset_url,
+        asset_size,
+        setup_url,
+        setup_size,
+        checksums_url,
         install_mode: detect_install_mode().to_owned(),
         source: source.name().to_owned(),
     })

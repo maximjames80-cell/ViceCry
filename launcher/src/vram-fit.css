@@ -84,3 +84,13 @@
 @media (prefers-reduced-motion: reduce) {
   .fit-track i, #vram-toggle svg { transition: none; }
 }
+
+/* VRAM Booster / GPU Focus Mode */
+.vb-card { margin: 14px 0; padding: 16px 18px; }
+.vb-explain { color: var(--fg-muted); font-size: 12.5px; line-height: 1.45; margin: 6px 0 10px; }
+.vb-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.vb-table th, .vb-table td { text-align: start; padding: 5px 8px; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+.vb-table th { color: var(--fg-muted); font-weight: 600; }
+.vb-protected { opacity: 0.62; }
+.vb-suspend { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; font-size: 12.5px; color: var(--fg-muted); }
+.vb-actions { display: flex; flex-wrap: wrap; gap: 8px; }

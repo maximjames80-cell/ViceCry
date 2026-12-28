@@ -485,6 +485,9 @@ const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
 /// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the transformer model's default
 /// for DLAA, Quality and Balanced.
+/// Fast CNN preset (DLSS 3.7): lower VRAM and ~2-3x faster on Ampere than Transformer K.
+#[allow(dead_code)]
+const PRESET_E: u32 = 5;
 const PRESET_K: u32 = 11;
 
 /// `NVSDK_NGX_SUCCEED`.

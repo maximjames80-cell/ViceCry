@@ -105,6 +105,7 @@ pub(super) const MANAGED_VICECRY_ENV_KEYS: &[&str] = &[
     "VICECRY_MIP_BIAS",
     "VICECRY_KEPT_MIPS_MB",
     "VICECRY_DSTORAGE_CACHE_GB",
+    "VICECRY_ANISO_CAP",
 ];
 
 /// A `VICECRY_*` variable (its name in upper case) the launcher owns: cleared before each launch
@@ -120,6 +121,23 @@ pub(crate) fn is_managed_vicecry_env(upper_name: &str) -> bool {
 }
 
 pub(super) const NATIVE_MODS_OVERRIDE: &str = "VICECRY_NO_MODS";
+
+/// True when `settings.ini` disables frame generation (unset, empty, "off", or "0").
+fn frame_generation_off(settings: &Values) -> bool {
+    settings
+        .get("frame_generation")
+        .map(|v| v.trim())
+        .is_none_or(|v| v.is_empty() || v.eq_ignore_ascii_case("off") || v == "0")
+}
+
+/// True when `settings.ini` explicitly disables both upscaling and frame
+/// generation, allowing Streamline and `dlssg_sm86.dll` to stay unloaded.
+fn pure_native_off(settings: &Values) -> bool {
+    let upscaler_off = settings
+        .get("upscaler")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("off"));
+    upscaler_off && frame_generation_off(settings)
+}
 
 #[cfg(all(windows, test))]
 pub(super) fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
@@ -380,20 +398,32 @@ fn build_for_adapter(
     {
         child.env("VICECRY_XESS_FG", rate.to_string());
     }
+    let small_budget = launch.card_budget.is_some_and(|mb| mb <= 4096)
+        || crate::hardware::detect()
+            .vram_bytes
+            .is_some_and(|bytes| bytes > 0 && bytes <= 9 * (1 << 30) / 2);
+    // Build 9: on <= 4.5 GiB cards with frame_generation=off, skip Streamline FG
+    // plugins (MFG Unlocker & DLSS INT8 proxy) so direct NGX DLSS Ultra Quality
+    // runs without Streamline's ~250-350 MiB VRAM + swapchain proxy overhead.
+    let skip_fg_plugins_4gb = small_budget && frame_generation_off(&saved_settings);
     let runtime = dlss_fg_runtime(launch, streamline_dir.is_some(), choice, nvidia_arch);
-    let mfg = match resolve_mfg_unlocker(root, &paths.game_dir, launch, runtime) {
-        Ok(path) => path,
-        // A stale optional DLL path must not block offline preparation, or
-        // Play when DLSS frame generation is only kept ready for F10.
-        Err(error) if kind == Kind::Play && choice.starts_dlss() => return Err(error),
-        Err(_) => None,
+    let mfg = if skip_fg_plugins_4gb {
+        None
+    } else {
+        match resolve_mfg_unlocker(root, &paths.game_dir, launch, runtime) {
+            Ok(path) => path,
+            // A stale optional DLL path must not block offline preparation, or
+            // Play when DLSS frame generation is only kept ready for F10.
+            Err(error) if kind == Kind::Play && choice.starts_dlss() => return Err(error),
+            Err(_) => None,
+        }
     };
     if let Some(ref path) = mfg {
         child.env("VICECRY_MFG_UNLOCKER", path);
         if write && kind == Kind::Play {
             mark_mfg_menu_seen(root);
         }
-    } else if runtime == DlssFg::Int8 {
+    } else if runtime == DlssFg::Int8 && !pure_native_off(&saved_settings) && !skip_fg_plugins_4gb {
         child.env("VICECRY_DLSS_INT8_FG", "1");
     }
     // With Auto and Ultrawide the game fills the display at its own size and
@@ -412,15 +442,46 @@ fn build_for_adapter(
     }
     // The INT8 proxy and Unlocker both hook NGX. Never load them together,
     // including when the user selected INT8 upscaling with Ada 3x/4x.
-    if launch.dlss_int8 != "off" && mfg.is_none() {
+    // Also skip on <= 4.5 GiB cards when frame_generation=off so Streamline stays off.
+    if launch.dlss_int8 != "off"
+        && mfg.is_none()
+        && !pure_native_off(&saved_settings)
+        && !skip_fg_plugins_4gb
+    {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
             .unwrap_or_else(|| root.join("dlss-int8"));
         child
             .env("VICECRY_DLSS_INT8", &launch.dlss_int8)
             .env("VICECRY_DLSS_INT8_DIR", dir);
     }
+    // Build 8/9: keep frame_generation=off explicit on <= 4.5 GiB cards when FG is off.
+    if skip_fg_plugins_4gb {
+        if ctx.inherited("VICECRY_FRAME_GENERATION").is_none() {
+            child.env("VICECRY_FRAME_GENERATION", "off");
+        }
+    }
+    // Build 8: use fast CNN DLSS preset E on <= 4.5 GiB GPUs unless user chose another preset.
+    if small_budget
+        && launch.dlss_preset == DEFAULT
+        && ctx.inherited("VICECRY_DLSS_PRESET").is_none()
+        && std::env::var_os("VICECRY_DLSS_PRESET").is_none()
+    {
+        child.env("VICECRY_DLSS_PRESET", "E");
+    }
+    // Keep Kind::Play and Kind::Shaders in sync so the warm manifest matches.
+    // Build 6: re-enable VICECRY_RT=hardware on <= 4.5 GiB GPUs because
+    // VICECRY_RT=off binds an empty TLAS — interior screen-probe GI rays
+    // (ScreenProbes_TraceRays_BVH) then miss every wall/ceiling/floor and
+    // return bright blue-white sky radiance + stippled wall noise. RT memory
+    // is tightly capped below via VICECRY_RT_POSITIONS_MB=128 + compaction.
+    let effective_rt = match ctx.inherited("VICECRY_RT").and_then(|v| v.to_str()) {
+        Some(v) if v.trim().eq_ignore_ascii_case("hardware") => "hardware",
+        Some(v) if v.trim().eq_ignore_ascii_case("off") => "off",
+        _ if launch.rt == "off" => "off",
+        _ => LAUNCH_RT,
+    };
     child
-        .env("VICECRY_RT", LAUNCH_RT)
+        .env("VICECRY_RT", effective_rt)
         .env("VICECRY_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
     // Optional mods never block shader preparation or Play. A missing
     // custom folder is reported in Mods and can be cleared there.
@@ -539,25 +600,54 @@ fn build_for_adapter(
     if kind == Kind::Shaders {
         return Ok(child);
     }
-    // ViceCry stability package: at a 4 GB budget or below, the console's
-    // 1080p sample counts no longer cover the deeper minification chain, so
-    // ground detail, decals and fence lines shimmer and flicker. An
-    // anisotropic minimum stops it (see vicecry-gpu's aniso.rs). A hand-set
-    // VICECRY_ANISO wins: the key is not a managed variable, so it passes
-    // through untouched and the launcher only fills the gap.
-    let small_budget = launch.card_budget.is_some_and(|mb| mb <= 4096)
-        || crate::hardware::detect()
-            .vram_bytes
-            .is_some_and(|bytes| bytes > 0 && bytes <= 9 * (1 << 30) / 2);
+    // ViceCry 4 GB ultra-low VRAM & FPS package: hand-set env vars always win.
     if small_budget {
-        if std::env::var_os("VICECRY_ANISO").is_none() {
-            child.env("VICECRY_ANISO", "8");
+        // Build 10: 8x anisotropy cap (zero VRAM cost, razor-sharp angled
+        // surfaces) + automatic soft negative mip bias when upscaling.
+        if std::env::var_os("VICECRY_ANISO_CAP").is_none() {
+            child.env("VICECRY_ANISO_CAP", "8");
+        }
+        if launch.mip_bias.is_none()
+            && ctx.inherited("VICECRY_MIP_BIAS").is_none()
+            && std::env::var_os("VICECRY_MIP_BIAS").is_none()
+        {
+            child.env("VICECRY_MIP_BIAS", "auto-soft");
+        }
+        // Shrink D3D12MA texture heap blocks (16 MiB), card buffer heaps
+        // (32 MiB), indirect cap (4 MiB), and RT positions pool (96 MiB;
+        // Build 9 p50=55, max=98) to target <= 3.5 GB VRAM while keeping
+        // hardware RT ON for clean interiors.
+        for (key, val) in [
+            ("VICECRY_TEX_BLOCK_MB", "16"),
+            ("VICECRY_CARD_HEAP_MB", "32"),
+            ("VICECRY_GEOMETRY_CHUNK_MB", "1"),
+            ("VICECRY_IDLE_INDIRECT_CAP_MB", "4"),
+            ("VICECRY_POOL_PACK", "1"),
+            ("VICECRY_COPY_SLAB_BUDGET", "1"),
+            ("VICECRY_RT_POSITIONS_MB", "96"),
+            ("VICECRY_RT_FAST_TRACE", "0"),
+            ("VICECRY_RT_COMPACT_PREBUILT", "1"),
+            ("VICECRY_RT_COMPACT_SEGREGATE", "1"),
+            ("VICECRY_RT_TRANSIENT_POOL", "1"),
+            ("VICECRY_RT_COMPACT_MOST", "256"),
+        ] {
+            if std::env::var_os(key).is_none() {
+                child.env(key, val);
+            }
+        }
+        if launch.kept_mips_mb.is_none() && std::env::var_os("VICECRY_KEPT_MIPS_MB").is_none() {
+            child.env("VICECRY_KEPT_MIPS_MB", "8");
         }
         // The host-RAM floor keeps Windows out of the pagefile during
         // crowded scenes: new optional host copies wait when free system
         // RAM dips under it. A hand-set value wins (not a managed key).
+        // Build 7: explicitly disable DRED on <= 4.5 GiB systems unless the
+        // user passed VICECRY_D3D12_DRED by hand in the environment.
+        if ctx.inherited("VICECRY_D3D12_DRED").is_none() {
+            child.env("VICECRY_D3D12_DRED", "0");
+        }
         if std::env::var_os("VICECRY_HOST_RAM_FLOOR_MB").is_none() {
-            child.env("VICECRY_HOST_RAM_FLOOR_MB", "512");
+            child.env("VICECRY_HOST_RAM_FLOOR_MB", "768");
         }
         // The Smooth-16 audio package: time-critical XMA decoder threads in
         // the Pro Audio role, with 120 ms of decoded PCM ahead per voice, so

@@ -28,6 +28,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 /// The environment variable name.
 pub(crate) const SWITCH: &str = "VICECRY_ANISO";
+/// Optional upper cap on `MaxAnisotropy` (`1..=16`); clamps down on plain
+/// anisotropic samplers without touching point/bilinear/comparison/reduction.
+pub(crate) const CAP_SWITCH: &str = "VICECRY_ANISO_CAP";
 
 /// Samplers seen after which the summary is logged (or [`SUMMARY_AFTER`]).
 const SUMMARY_SAMPLERS: u64 = 256;
@@ -41,15 +44,20 @@ static SUMMARISED: AtomicBool = AtomicBool::new(false);
 
 /// The minimum the switch names (`0`: off). Anything outside `1..=16`,
 /// unparseable or negative is off.
+fn parse_level(raw: Option<&str>) -> u32 {
+    raw.and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&v| (1..=MAX).contains(&v))
+        .unwrap_or(0)
+}
+
 fn minimum() -> u32 {
     static MINIMUM: OnceLock<u32> = OnceLock::new();
-    *MINIMUM.get_or_init(|| {
-        std::env::var(SWITCH)
-            .ok()
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .filter(|&v| (1..=MAX).contains(&v))
-            .unwrap_or(0)
-    })
+    *MINIMUM.get_or_init(|| parse_level(std::env::var(SWITCH).ok().as_deref()))
+}
+
+fn cap() -> u32 {
+    static CAP: OnceLock<u32> = OnceLock::new();
+    *CAP.get_or_init(|| parse_level(std::env::var(CAP_SWITCH).ok().as_deref()))
 }
 
 /// What became of one sampler.
@@ -57,7 +65,9 @@ fn minimum() -> u32 {
 enum Verdict {
     /// `MaxAnisotropy` was raised to the minimum.
     Changed,
-    /// The title's own value already met the minimum.
+    /// `MaxAnisotropy` was clamped down to the upper cap.
+    Capped,
+    /// The title's own value already satisfied the bounds.
     Same,
     /// The filter is not anisotropic (point, bilinear, trilinear).
     NotAniso,
@@ -65,9 +75,13 @@ enum Verdict {
     Reduction,
 }
 
-/// `desc` with its anisotropy raised to `minimum`, or as it was when it is one
-/// of the kinds kept.
-fn apply(mut desc: D3D12_SAMPLER_DESC, minimum: u32) -> (D3D12_SAMPLER_DESC, Verdict) {
+/// `desc` with its anisotropy clamped by `minimum` (floor) and `maximum` (cap).
+/// When both are set and `maximum < minimum`, the upper cap wins.
+fn apply_bounds(
+    mut desc: D3D12_SAMPLER_DESC,
+    minimum: u32,
+    maximum: u32,
+) -> (D3D12_SAMPLER_DESC, Verdict) {
     let filter = desc.Filter.0;
     let reduction = (filter >> 7) & 3;
     let verdict = if reduction == 1 {
@@ -76,13 +90,33 @@ fn apply(mut desc: D3D12_SAMPLER_DESC, minimum: u32) -> (D3D12_SAMPLER_DESC, Ver
         Verdict::Reduction
     } else if filter & 0x40 == 0 {
         Verdict::NotAniso
-    } else if desc.MaxAnisotropy >= minimum {
-        Verdict::Same
     } else {
-        desc.MaxAnisotropy = minimum;
-        Verdict::Changed
+        let before = desc.MaxAnisotropy;
+        let mut target = before;
+        if minimum > 0 && target < minimum {
+            target = minimum;
+        }
+        if maximum > 0 && target > maximum {
+            target = maximum;
+        }
+        if target == before {
+            Verdict::Same
+        } else if target < before {
+            desc.MaxAnisotropy = target;
+            Verdict::Capped
+        } else {
+            desc.MaxAnisotropy = target;
+            Verdict::Changed
+        }
     };
     (desc, verdict)
+}
+
+/// `desc` with its anisotropy raised to `minimum`, or as it was when it is one
+/// of the kinds kept.
+#[cfg(test)]
+fn apply(desc: D3D12_SAMPLER_DESC, minimum: u32) -> (D3D12_SAMPLER_DESC, Verdict) {
+    apply_bounds(desc, minimum, 0)
 }
 
 #[derive(Default)]
@@ -92,6 +126,7 @@ struct Stats {
     summarised: bool,
     total: u64,
     changed: u64,
+    capped: u64,
     same: u64,
     kept: [u64; 3],
 }
@@ -101,6 +136,7 @@ impl Stats {
         self.total += 1;
         match verdict {
             Verdict::Changed => self.changed += 1,
+            Verdict::Capped => self.capped += 1,
             Verdict::Same => self.same += 1,
             Verdict::NotAniso => self.kept[0] += 1,
             Verdict::Comparison => self.kept[1] += 1,
@@ -110,8 +146,8 @@ impl Stats {
 
     fn summary(&self) -> String {
         format!(
-            "VICECRY_ANISO: {} samplers; raised {}, already at or above the minimum {}, kept: not anisotropic {}, comparison {}, min/max {}",
-            self.total, self.changed, self.same, self.kept[0], self.kept[1], self.kept[2]
+            "VICECRY_ANISO/CAP: {} samplers; raised {}, capped {}, unchanged {}, kept: not anisotropic {}, comparison {}, min/max {}",
+            self.total, self.changed, self.capped, self.same, self.kept[0], self.kept[1], self.kept[2]
         )
     }
 }
@@ -121,15 +157,16 @@ fn stats() -> &'static Mutex<Stats> {
     STATS.get_or_init(Mutex::default)
 }
 
-/// The sampler the title made, with its anisotropy raised to the switch's
-/// minimum. Off (the default): `desc` as it came, at the cost of one
-/// `OnceLock` read.
+/// The sampler the title made, with its anisotropy bounded by
+/// `VICECRY_ANISO` (floor) and `VICECRY_ANISO_CAP` (upper cap). Off (default):
+/// `desc` as it came, at the cost of two `OnceLock` reads.
 pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
     let minimum = minimum();
-    if minimum == 0 {
+    let maximum = cap();
+    if minimum == 0 && maximum == 0 {
         return desc;
     }
-    let (out, verdict) = apply(desc, minimum);
+    let (out, verdict) = apply_bounds(desc, minimum, maximum);
     if SUMMARISED.load(Relaxed) {
         return out;
     }
@@ -137,7 +174,11 @@ pub(crate) fn adjust(desc: D3D12_SAMPLER_DESC) -> D3D12_SAMPLER_DESC {
     let first = *stats.first.get_or_insert_with(Instant::now);
     if !stats.announced {
         stats.announced = true;
-        tracing::info!("VICECRY_ANISO: MaxAnisotropy raised to {minimum} on anisotropic samplers");
+        tracing::info!(
+            min = minimum,
+            cap = maximum,
+            "VICECRY_ANISO: anisotropic sampler bounds active"
+        );
     }
     stats.add(verdict);
     if !stats.summarised && (stats.total >= SUMMARY_SAMPLERS || first.elapsed() >= SUMMARY_AFTER) {
@@ -219,10 +260,43 @@ mod tests {
         assert_eq!(apply(equal, 8).1, Verdict::Same);
     }
 
+    #[test]
+    fn cap_clamps_down_and_preserves_non_aniso_filters() {
+        assert_eq!(parse_level(None), 0);
+        for bad in ["", "0", "17", "x", "-4", "2.5"] {
+            assert_eq!(parse_level(Some(bad)), 0, "{bad}");
+        }
+        assert_eq!(parse_level(Some(" 2 ")), 2);
+
+        let high = desc(|w| w[13] = 16);
+        let (out, verdict) = apply_bounds(high, 0, 2);
+        assert_eq!((out.MaxAnisotropy, verdict), (2, Verdict::Capped));
+
+        let low = desc(|w| w[13] = 1);
+        assert_eq!(apply_bounds(low, 0, 2), (low, Verdict::Same));
+
+        let equal = desc(|w| w[13] = 2);
+        assert_eq!(apply_bounds(equal, 0, 2), (equal, Verdict::Same));
+
+        // Cap wins when both min and cap are set and cap < min.
+        assert_eq!(apply_bounds(high, 8, 2), (out, Verdict::Capped));
+        assert_eq!(apply_bounds(low, 8, 2).0.MaxAnisotropy, 2);
+
+        // Non-anisotropic, comparison, and reduction filters stay untouched.
+        let linear = desc(|w| (w[1], w[2]) = (1, 1));
+        assert_eq!(apply_bounds(linear, 0, 2).1, Verdict::NotAniso);
+        let mut cmp = desc(|w| w[13] = 16);
+        cmp.Filter = D3D12_FILTER(((1 << 7) | 0x55) as i32);
+        assert_eq!(apply_bounds(cmp, 0, 2).1, Verdict::Comparison);
+        let mut red = desc(|w| w[13] = 16);
+        red.Filter = D3D12_FILTER(((2 << 7) | 0x55) as i32);
+        assert_eq!(apply_bounds(red, 0, 2).1, Verdict::Reduction);
+    }
+
     /// Off (the default) hands the description back as it came.
     #[test]
     fn unset_leaves_the_descriptor_alone() {
-        if minimum() != 0 {
+        if minimum() != 0 || cap() != 0 {
             return; // the environment sets it
         }
         for d in [desc(|w| w[13] = 1), desc(|w| (w[1], w[2]) = (1, 1)), desc(|w| w[5] = 1)] {

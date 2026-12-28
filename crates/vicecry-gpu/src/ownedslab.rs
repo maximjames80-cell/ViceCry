@@ -549,7 +549,9 @@ pub(crate) fn sweep() {
         return;
     }
     let Some(f) = crate::cardmem::figures().filter(|f| f.budget != 0) else { return };
-    let (ms, frames) = if f.used > f.target() {
+    let (ms, frames) = if f.over_budget() {
+        (500, 15)
+    } else if f.used > f.target() {
         (2_000, 60)
     } else if crate::cardmem::tight_budget() {
         (10_000, 300)

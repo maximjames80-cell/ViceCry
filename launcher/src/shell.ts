@@ -5,7 +5,7 @@ import { applyGraphicsPreset, resetExperimental, undoGraphicsPreset } from './gr
 import { clearTrimUndo, handleFitAction } from './vram-fit'
 import { setPlayWhenDone } from './preparation'
 import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose } from './updates'
-import { isChristmasEnabled, toggleChristmas } from './christmas'
+import { isSilvesterEnabled, toggleSilvester } from './silvester'
 import { icons, pathsReady } from './controls'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
 import { setLanguage, t } from './i18n'
@@ -94,7 +94,7 @@ function dismissSplashNow(): void {
   splash.classList.add('is-leaving')
   const cleanup = () => splash.remove()
   splash.addEventListener('transitionend', cleanup, { once: true })
-  window.setTimeout(cleanup, 240)
+  window.setTimeout(cleanup, 760)
 }
 
 function scheduleSplashDismiss(): void {
@@ -104,14 +104,32 @@ function scheduleSplashDismiss(): void {
     return
   }
   if (splashStartedAt === null) return
-  // Dissolve as soon as Dawn's 483ms animation completes (no extra hold).
-  const remaining = Math.max(0, 490 - (performance.now() - splashStartedAt))
+  // Hold the sleek Silvester intro (~2.2 s, plain: ~1.2 s), then crossfade.
+  let silvesterHold = true
+  try {
+    const saved = globalThis.localStorage?.getItem('vicecry.silvesterTheme')
+    silvesterHold = !(saved === '0' || saved === 'off' || saved === 'false')
+  } catch { /* ignore storage restrictions */ }
+  const remaining = Math.max(0, (silvesterHold ? 2200 : 1200) - (performance.now() - splashStartedAt))
   window.setTimeout(dismissSplashNow, remaining)
 }
 
 function startBootSplash(): void {
   const splash = el('boot-splash')
   if (!splash || splashDismissed || splashStartedAt !== null) return
+  let silvester = true
+  try {
+    const saved = globalThis.localStorage?.getItem('vicecry.silvesterTheme')
+    silvester = !(saved === '0' || saved === 'off' || saved === 'false')
+  } catch { /* ignore storage restrictions */ }
+  splash.classList.toggle?.('is-silvester', silvester)
+  const skip = () => {
+    if (!splashDismissed) dismissSplashNow()
+  }
+  window.addEventListener?.('pointerdown', skip, { capture: true })
+  window.addEventListener?.('keydown', event => {
+    if (event.key === ' ' || event.key === 'Escape' || event.key === 'Enter') skip()
+  }, { capture: true })
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
     splashStartedAt = performance.now()
     scheduleSplashDismiss()
@@ -767,8 +785,8 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       } else if (state.process?.active || state.process?.failed) selectTab('Logs')
       else selectTab(state.firstRunPending ? 'Play' : 'Settings')
       break
-    case 'toggle-christmas':
-      toggleChristmas()
+    case 'toggle-silvester':
+      toggleSilvester()
       break
     case 'open-palette':
       setPaletteOpen(!state.paletteOpen)
@@ -985,7 +1003,7 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
-        <button type="button" class="xmas-toggle" id="xmas-toggle" data-action="toggle-christmas" aria-pressed="${isChristmasEnabled()}" title="${isChristmasEnabled() ? 'Winter Event: ON' : 'Winter Event: OFF'}" aria-label="${isChristmasEnabled() ? 'Winter Event: ON' : 'Winter Event: OFF'}">${icons.snowflake}<span>Winter</span></button>
+        <button type="button" class="silvester-toggle" id="silvester-toggle" data-action="toggle-silvester" aria-pressed="${isSilvesterEnabled()}" title="${isSilvesterEnabled() ? 'Silvester Fireworks: ON' : 'Silvester Fireworks: OFF'}" aria-label="${isSilvesterEnabled() ? 'Silvester Fireworks: ON' : 'Silvester Fireworks: OFF'}">${icons.spark}<span>Silvester</span></button>
         <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
           <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>

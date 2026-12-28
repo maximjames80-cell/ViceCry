@@ -19,6 +19,7 @@ mod save_import;
 mod settings;
 mod shortcut;
 mod updater;
+mod vram_boost;
 mod window_state;
 
 #[cfg(test)]
@@ -928,6 +929,7 @@ fn finish_close(
     if state.runner.busy() || !updater::begin_close() {
         return Ok(false);
     }
+    vram_boost::restore_all();
     window_state::flush_window(&window.as_ref().window());
     window.destroy().map_err(|error| error.to_string())?;
     Ok(true)
@@ -1009,6 +1011,10 @@ fn main() {
             export_profile,
             load_settings,
             load_vram_observed,
+            vram_boost::vram_booster_status,
+            vram_boost::vram_booster_focus,
+            vram_boost::vram_booster_restore,
+            vram_boost::vram_booster_gpu_preference,
             save_settings,
             load_bindings,
             save_bindings,

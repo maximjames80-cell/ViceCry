@@ -257,9 +257,15 @@ pub fn clean_exit(code: u32) {
     }
 }
 
+/// Set when the player explicitly turns Neural Rendering on live so any
+/// stale memory-recovery pause clears immediately instead of waiting.
+static RESET_RECOVERY: AtomicBool = AtomicBool::new(false);
+
 pub fn ask(on: Option<bool>) {
     if on.unwrap_or(false) {
-        let _ = EPOCH.compare_exchange(0, PENDING, Relaxed, Relaxed);
+        if EPOCH.compare_exchange(0, PENDING, Relaxed, Relaxed).is_ok() {
+            RESET_RECOVERY.store(true, Relaxed);
+        }
     } else {
         EPOCH.store(0, Relaxed);
         ACTIVE_SCALE.store(0, Relaxed);
@@ -530,15 +536,39 @@ fn usable(device: &ID3D12Device, format: DXGI_FORMAT, store: bool, sample: bool)
                 && support.Support2.0 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE.0 != 0))
 }
 
+/// Ultra-low VRAM cards (<= 4.5 GiB, e.g. RTX 3050 Ti 4 GB where DXGI's
+/// conservative 85% budget is ~3.3 GiB out of 3.97 GiB physical) get a small
+/// +256 MiB grace ceiling above DXGI budget so DLSS 5 doesn't get permanently
+/// stuck in memory pause during live toggles. True pressure (level >= 3) still
+/// pauses immediately.
+const ULTRA_LOW_NR_GRACE_BYTES: u64 = 256 << 20;
+
+fn effective_ceiling(budget: u64) -> u64 {
+    if budget != 0 && crate::cardmem::ultra_low_budget_value(budget) {
+        budget.saturating_add(ULTRA_LOW_NR_GRACE_BYTES)
+    } else {
+        budget
+    }
+}
+
+fn recovery_frames(memory: Option<crate::cardmem::Figures>) -> u16 {
+    if memory.is_some_and(|f| f.budget != 0 && crate::cardmem::ultra_low_budget_value(f.budget)) {
+        60
+    } else {
+        300
+    }
+}
+
 fn fits_budget(memory: Option<crate::cardmem::Figures>, size: [u32; 2], work: [u32; 2]) -> bool {
     // Lower bound for the two proxy-sized textures and full-size resolve.
     // NGX can still refuse creation if its own allocations do not fit.
     let Some(crate::cardmem::Figures { budget, used, .. }) = memory else {
         return false;
     };
+    let ceiling = effective_ceiling(budget);
     let pixels = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
-    budget > used
-        && budget - used
+    ceiling > used
+        && ceiling - used
             >= pixels(size)
                 .saturating_mul(4)
                 .saturating_add(pixels(work).saturating_mul(8))
@@ -916,19 +946,20 @@ struct Recovery {
 }
 
 impl Recovery {
-    fn observe(&mut self, frame: u64, good: bool) -> bool {
+    fn observe(&mut self, frame: u64, good: bool, needed: u16) -> bool {
         if !good {
             self.good = 0;
         } else if self.last != Some(frame) {
             self.good += 1;
         }
         self.last = Some(frame);
-        self.good >= 300
+        self.good >= needed
     }
 }
 
 fn pressured(level: u32, memory: Option<crate::cardmem::Figures>) -> bool {
-    level >= 3 || memory.is_some_and(|f| f.over_budget())
+    level >= 3
+        || memory.is_some_and(|f| f.budget != 0 && f.used > effective_ceiling(f.budget))
 }
 
 struct Presenter {
@@ -950,6 +981,9 @@ impl Presenter {
         size: [u32; 2],
         work: [u32; 2],
     ) -> bool {
+        if RESET_RECOVERY.swap(false, Relaxed) {
+            self.recovery = None;
+        }
         let bad = pressured(level, memory);
         if bad {
             self.recovery.get_or_insert_default();
@@ -958,7 +992,7 @@ impl Presenter {
             return false;
         };
         let good = !bad && self.state.is_none() && fits_budget(memory, size, work);
-        if recovery.observe(frame, good) {
+        if recovery.observe(frame, good, recovery_frames(memory)) {
             self.recovery = None;
             return false;
         }
@@ -1306,7 +1340,7 @@ pub(crate) fn present(
         if NEEDS_CLEANUP.load(Relaxed) || PAUSE.load(Relaxed) != 0 {
             let mut presenter = held(&STATE);
             if let Some(recovery) = &mut presenter.recovery {
-                recovery.observe(crate::frame::current(), false);
+                recovery.observe(crate::frame::current(), false, 300);
             }
             presenter.stop();
         }
@@ -1364,7 +1398,7 @@ pub(crate) fn present(
             presenter
                 .recovery
                 .get_or_insert_default()
-                .observe(frame, false);
+                .observe(frame, false, 300);
         }
         presenter.stop();
         return None;

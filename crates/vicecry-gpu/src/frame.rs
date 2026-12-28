@@ -387,11 +387,6 @@ pub(crate) extern "system" fn wait(
     };
     if hr == S_OK {
         LAST[index].fetch_max(tick, Ordering::Relaxed);
-        // The origin tick is one title frame's period: the crowd governor's
-        // pace signal (smooth.rs). Zero cost when no sink is registered.
-        if kind == ORIGIN {
-            crate::smooth::record_origin_tick();
-        }
     }
     let wait_us = blocked.as_micros() as u64;
     crate::framewaits::slept(wait_us);
@@ -404,6 +399,10 @@ pub(crate) extern "system" fn wait(
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if issues_token(kind, hr, flags) {
+        // Count every ORIGIN token (including TOKEN_ON_TIMEOUT polls that
+        // return S_FALSE on 100+ ms frames) so the Smooth-16 crowd governor
+        // never goes silent during heavy scenes.
+        crate::smooth::record_origin_tick();
         // Tokens count frames (consecutive), not ticks.
         let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
         // The title's frame as it begins one: the origin event's new token.

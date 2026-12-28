@@ -128,6 +128,11 @@ pub(super) fn poll_at(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], 
         change::flush(s);
         change::first_person(s);
     }
+    let neural_rendering = pressed & NEURAL_RENDERING != 0;
+    if neural_rendering {
+        change::flush(s);
+        change::neural_rendering(s);
+    }
     if !s.menu.open {
         if let Some(hold) = &mut s.menu.swallow {
             hold.sources &= held;
@@ -142,7 +147,7 @@ pub(super) fn poll_at(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], 
         }
         return false;
     }
-    let mut dirty = first_person;
+    let mut dirty = first_person || neural_rendering;
     let keys = repeat(&mut s.menu, held, pressed, now);
     if let Some(action) = navigation(&s.menu, keys)
         && (s.menu.drag.is_none() || matches!(action, Action::Close(_)))

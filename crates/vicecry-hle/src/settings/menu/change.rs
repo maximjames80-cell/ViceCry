@@ -161,6 +161,19 @@ pub(super) fn first_person(s: &mut State) {
     }
 }
 
+pub(super) fn neural_rendering(s: &mut State) {
+    if let Some(i) = s.opts.iter().position(|o| o.def.target == Target::NeuralRendering) {
+        let next = !vicecry_gpu::dlss::nr::asked();
+        change(s, i, Some(usize::from(next)));
+        tracing::info!(
+            enabled = next,
+            scale = vicecry_gpu::dlss::nr::scale(),
+            status = %vicecry_gpu::dlss::nr::status(),
+            "dlss5: toggled neural_rendering live via F12"
+        );
+    }
+}
+
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {

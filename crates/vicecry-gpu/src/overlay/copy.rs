@@ -64,6 +64,11 @@ impl Buffer {
         }
         let texture = texture?;
         crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
+        // SAFETY: live device and descriptor.
+        crate::hostmem::note_texture_kind(
+            crate::hostmem::TextureKind::OverlayCopy,
+            unsafe { host.device.GetResourceAllocationInfo(0, &[desc]) }.SizeInBytes,
+        );
         let view = blend::pass(&host.device)?.view(&host.device, &texture)?;
         Some(Self { upload, mapped: data as usize, texture, view })
     }

@@ -13,6 +13,18 @@
 /// leaves over half the ambient life in place.
 pub const STAGES: [(f32, f32); 4] = [(1.0, 1.0), (0.85, 0.90), (0.70, 0.75), (0.55, 0.60)];
 
+/// Deeper crowd/traffic ladder for ultra-low VRAM (<= 4.5 GiB) GPUs struggling
+/// in dense downtown areas: sheds ambient CPU/draw-call load down to 15%
+/// pedestrians / 20% traffic when frame times stay above ~20.8 FPS (48 ms),
+/// restoring smoothly as headroom returns in quieter areas.
+pub const ULTRA_LOW_STAGES: [(f32, f32); 5] = [(1.0, 1.0), (0.70, 0.75), (0.45, 0.50), (0.25, 0.30), (0.15, 0.20)];
+/// Target frame time (~20.8 FPS) used when an ultra-low VRAM GPU runs uncapped
+/// or at a faster cap, actively defending 20 FPS in dense downtown scenes.
+pub const ULTRA_LOW_TARGET_US: u32 = 48_000;
+/// Faster climb intervals on ultra-low VRAM GPUs (~4.75 s to stage 4).
+pub const ULTRA_LOW_STAGE_1_MS: u64 = 1_000;
+pub const ULTRA_LOW_STAGE_N_MS: u64 = 1_250;
+
 /// Overshoot must hold this long before the governor climbs to stage 1.
 pub const STAGE_1_MS: u64 = 2_000;
 /// Each deeper stage needs its own overshoot grade held this long after the
@@ -47,15 +59,36 @@ impl Governor {
     /// milliseconds). Returns the new scales only when the stage changed from
     /// what the sink already holds.
     pub fn evaluate_next(&mut self, ema_us: u64, pace_us: u32, now_ms: u64) -> Option<(f32, f32)> {
-        // Only a slow pace (the smooth 16/30 profiles) is the governor's business.
-        if pace_us < ENGAGE_INTERVAL_US {
+        self.evaluate_next_for(ema_us, pace_us, now_ms, false)
+    }
+
+    /// Evaluates the ladder, optionally using the ultra-low VRAM policy:
+    /// - Engages even when uncapped (`pace_us == 0`) or capped above 33 FPS,
+    ///   targeting `ULTRA_LOW_TARGET_US` (~18 FPS).
+    /// - Uses the deeper `ULTRA_LOW_STAGES` ladder and faster climb intervals.
+    /// - Publishes recovered stages immediately on the recovery tick.
+    pub fn evaluate_next_for(
+        &mut self,
+        ema_us: u64,
+        pace_us: u32,
+        now_ms: u64,
+        ultra_low: bool,
+    ) -> Option<(f32, f32)> {
+        let effective_pace = if ultra_low && pace_us < ENGAGE_INTERVAL_US {
+            ULTRA_LOW_TARGET_US
+        } else if pace_us < ENGAGE_INTERVAL_US {
             self.over_since = None;
             self.under_since = None;
             return None;
-        }
-        let pace = u64::from(pace_us);
+        } else {
+            pace_us
+        };
+        let stages: &[(f32, f32)] = if ultra_low { &ULTRA_LOW_STAGES } else { &STAGES };
+        let stage_1_ms = if ultra_low { ULTRA_LOW_STAGE_1_MS } else { STAGE_1_MS };
+        let stage_n_ms = if ultra_low { ULTRA_LOW_STAGE_N_MS } else { STAGE_N_MS };
+        let pace = u64::from(effective_pace);
         // Grade of the current overshoot, and what the next stage needs held:
-        // stage 1 needs any overshoot, stage 2 a deeper one, stage 3 the deepest.
+        // stage 1 needs any overshoot, stage 2 a deeper one, stage 3+ the deepest.
         let over_1 = ema_us > pace;
         let over_2 = ema_us > pace + pace / 5;
         let over_3 = ema_us > pace + 2 * pace / 5;
@@ -68,29 +101,37 @@ impl Governor {
             if now_ms - *since >= RECOVER_MS && self.stage > 0 {
                 self.stage -= 1;
                 *since = now_ms;
+                if ultra_low {
+                    let idx = self.stage.min(stages.len() - 1);
+                    if self.published_stage != Some(idx) {
+                        self.published_stage = Some(idx);
+                        return Some(stages[idx]);
+                    }
+                }
             }
             return None;
         }
         self.under_since = None;
 
         let (grade_held, hold_ms) = match self.stage {
-            0 => (over_1, STAGE_1_MS),
-            1 => (over_2, STAGE_N_MS),
-            _ => (over_3, STAGE_N_MS),
+            0 => (over_1, stage_1_ms),
+            1 => (over_2, stage_n_ms),
+            _ => (over_3, stage_n_ms),
         };
         if grade_held {
             let since = self.over_since.get_or_insert(now_ms);
             if now_ms - *since >= hold_ms {
-                self.stage = (self.stage + 1).min(STAGES.len() - 1);
+                self.stage = (self.stage + 1).min(stages.len() - 1);
                 self.over_since = None;
             }
         } else {
             self.over_since = None;
         }
 
-        let scales = STAGES[self.stage];
-        if self.published_stage != Some(self.stage) {
-            self.published_stage = Some(self.stage);
+        let idx = self.stage.min(stages.len() - 1);
+        let scales = stages[idx];
+        if self.published_stage != Some(idx) {
+            self.published_stage = Some(idx);
             Some(scales)
         } else {
             None
@@ -133,6 +174,28 @@ mod tests {
             state.evaluate(ema, pace, ms, &mut publish);
         }
         publish
+    }
+
+    #[test]
+    fn ultra_low_engages_when_uncapped_and_reaches_deep_stage_and_recovers() {
+        let mut state = Governor::new();
+        let mut published = Vec::new();
+        // 140 ms (~7 FPS) uncapped: must climb all the way to (0.15, 0.20).
+        for ms in (0..12_000).step_by(100) {
+            if let Some(s) = state.evaluate_next_for(140_000, 0, ms, true) {
+                published.push(s);
+            }
+        }
+        assert_eq!(published.last().copied(), Some((0.15, 0.20)));
+        assert_eq!(state.stage, ULTRA_LOW_STAGES.len() - 1);
+        // Sustained headroom (< 42 ms) steps down and immediately publishes.
+        let mut recovered = Vec::new();
+        for ms in (12_000..17_000).step_by(100) {
+            if let Some(s) = state.evaluate_next_for(38_000, 0, ms, true) {
+                recovered.push(s);
+            }
+        }
+        assert_eq!(recovered, vec![(0.25, 0.30)]);
     }
 
     #[test]

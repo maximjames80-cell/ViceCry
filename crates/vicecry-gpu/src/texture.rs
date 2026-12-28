@@ -282,6 +282,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                     if bytes[0] == 0 || bytes[0] != bytes[1] || !alike {
                         return false;
                     }
+                    crate::hostmem::note_texture_kind(crate::hostmem::TextureKind::UavBuf, bytes[0]);
                     let Some(buffer) = host.uav_buffer(crate::hostmem::Pool::Textures, bytes[0]) else {
                         return false;
                     };

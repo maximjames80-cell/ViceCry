@@ -73,6 +73,10 @@ impl Operation {
     fn finish(self, mut status: Status, message: String, emit: impl FnOnce(&Status)) {
         status.active = false;
         status.message = message;
+        // VRAM Booster: never leave user apps throttled or suspended after play.
+        if status.kind == Kind::Play {
+            crate::vram_boost::restore_all();
+        }
         emit(&status);
     }
 }
@@ -140,13 +144,73 @@ impl Runner {
         let hardware = crate::hardware::detect();
         let vendor = hardware.vendor_id;
         let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
-        self.check_cancelled()?;
-        let first = planned(&ctx, &config, &root, kind, false)?;
-        self.check_cancelled()?;
+        let small_budget = config.launch.card_budget.is_some_and(|mb| mb <= 4096)
+            || hardware
+                .vram_bytes
+                .is_some_and(|bytes| bytes > 0 && bytes <= 9 * (1 << 30) / 2);
+        // Apply launcher UI changes FIRST so a one-time migration cannot be
+        // immediately overwritten by stale frontend state on Play, and BEFORE
+        // planned() so environment.rs reloads the migrated settings.ini (e.g.
+        // sees upscaler=off and skips Streamline completely).
         if kind == Kind::Play {
             let changes = ctx.settings_changes(&config, changes);
             settings::save(&config.paths.data_dir, &changes)?;
         }
+        let mut build10_status: Option<String> = None;
+        let mut build10_notes: Vec<String> = Vec::new();
+        if kind == Kind::Play && small_budget {
+            let target = settings::path(&config.paths.data_dir);
+            match settings::migrate_build11_downtown_20fps_dlss5_4gb(&config.paths.data_dir) {
+                Ok(report) => {
+                    build10_status = Some(format!(
+                        "Build 11 Downtown 20 FPS + Live DLSS 5 4 GB migration [{}]: {}",
+                        report.target_path.display(),
+                        report.status
+                    ));
+                    build10_notes = report.notes;
+                    if report.applied {
+                        let mut changed_cfg = false;
+                        if config.launch.gpu_crash_diagnostics {
+                            config.launch.gpu_crash_diagnostics = false;
+                            build10_notes.push("gpu_crash_diagnostics (DRED): true -> false".into());
+                            changed_cfg = true;
+                        }
+                        if config.launch.rt == "off" {
+                            config.launch.rt = "hardware".into();
+                            build10_notes.push("launch.rt: off -> hardware".into());
+                            changed_cfg = true;
+                        }
+                        if config.launch.dlss_preset == "default" {
+                            config.launch.dlss_preset = "E".into();
+                            build10_notes.push("launch.dlss_preset: default -> E".into());
+                            changed_cfg = true;
+                        }
+                        if config.launch.dlss_int8 != "off" {
+                            build10_notes.push(format!("launch.dlss_int8: {} -> off", config.launch.dlss_int8));
+                            config.launch.dlss_int8 = "off".into();
+                            changed_cfg = true;
+                        }
+                        if config.launch.use_mfg_unlocker {
+                            config.launch.use_mfg_unlocker = false;
+                            build10_notes.push("launch.use_mfg_unlocker: true -> false".into());
+                            changed_cfg = true;
+                        }
+                        if changed_cfg {
+                            let _ = config.save(base);
+                        }
+                    }
+                }
+                Err(err) => {
+                    build10_status = Some(format!(
+                        "Build 11 Downtown 20 FPS + Live DLSS 5 4 GB migration [{}]: error: {err}",
+                        target.display()
+                    ));
+                }
+            }
+        }
+        self.check_cancelled()?;
+        let first = planned(&ctx, &config, &root, kind, false)?;
+        self.check_cancelled()?;
         let log = open_launcher_log(&base.join("logs"))?;
         let mut output = Output {
             installation,
@@ -170,6 +234,12 @@ impl Runner {
             }
             for line in crate::diagnostics::startup_gpu_lines(&hardware) {
                 output.note(line);
+            }
+            if let Some(status) = &build10_status {
+                output.note(status.clone());
+                for line in &build10_notes {
+                    output.note(format!("  {line}"));
+                }
             }
             let result = runner.run(&ctx, first, &config, &root, nvidia, &mut output);
             if kind == Kind::Play

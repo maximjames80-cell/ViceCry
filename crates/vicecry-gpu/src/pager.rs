@@ -442,6 +442,14 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_w
     if physical >= (10 << 30) {
         return 0;
     }
+    // Ultra-low tier (Build 10, <= 4.5 GiB, e.g. RTX 3050 Ti Laptop 4 GB):
+    // cap streamed categories near 15% of available budget (448..512 MiB) so
+    // the title's own priority pager keeps close-up textures sharp while
+    // evicting distant mips earlier to stay under the <= 3.5 GB VRAM ceiling.
+    // Preserves the native 3,977 MiB total pool so map/phone loads never stall.
+    if crate::cardmem::ultra_low_budget_value(physical) {
+        return (avail * 15 / 100).clamp(448 << 20, 512 << 20).min(avail / 2) & !0xFFFF;
+    }
     (avail / 2).min(3600 << 20) & !0xFFFF
 }
 
@@ -2616,6 +2624,12 @@ mod tests {
         assert_eq!(auto_category_target(0, 16 << 30, 16 << 30, false), 0);
         assert_eq!(auto_category_target(0, 0, 0, false), 0);
         assert_eq!(auto_category_target(0, 8 << 30, 0, false), 0);
+        // Ultra-low 4 GB cards (Build 10): ~15% clamped to [448, 512] MiB (never above avail/2).
+        assert_eq!(auto_category_target(0, 3046 * MIB, 4 << 30, false), ((3046 * MIB * 15) / 100) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 3379 * MIB, 4 << 30, false), ((3379 * MIB * 15) / 100) & !0xFFFF);
+        assert_eq!(auto_category_target(0, 4 << 30, 4 << 30, false), 512 * MIB);
+        assert_eq!(auto_category_target(0, 2000 * MIB, 4 << 30, false), 448 * MIB);
+        assert_eq!(auto_category_target(0, 800 * MIB, 4 << 30, false), 400 * MIB);
     }
 
     #[test]

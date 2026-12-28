@@ -435,6 +435,8 @@ fn main() -> Result<()> {
         } => {
             // Mods load before the title is mapped and started, as the upstream fork's do.
             if execute {
+                // Capture faulting module details if a third-party mod crashes in DllMain or load.
+                vicecry_loader::report_unhandled_crashes();
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
             }

@@ -547,6 +547,11 @@ fn pad_settings_and_f7_still_work_without_mouse_and_keyboard() {
         assert_eq!(crate::firstperson::on(), on);
         assert!(!poll(&mut s, 0, false, &[]));
     }
+    for on in [true, false] {
+        assert!(!poll(&mut s, NEURAL_RENDERING, true, &[]));
+        assert_eq!(vicecry_gpu::dlss::nr::asked(), on);
+        assert!(!poll(&mut s, 0, false, &[]));
+    }
     assert!(std::fs::read_to_string(&s.path).unwrap().contains("; keep"));
     std::fs::remove_file(s.path).unwrap();
 }
