@@ -35,7 +35,7 @@ function updateMenu(): string {
   return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
       aria-label="${tx('ViceCry version')}"></button>
     <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('ViceCry update')}">
-      <p>${tx('Installed v{0}', state.boot.appVersion)}</p>
+      <p>${tx('Installed v{0}', state.boot.appVersion)}${state.boot.appVersion === '1.3.2' ? ' Silvester Edition' : ''}</p>
       ${state.boot.platform?.updateMode === 'manual' ? `
       <p>${tx('Download {0} and extract it into a new folder.', state.boot.platform.archive)}</p>
       <button type="button" data-action="open-link" data-link="releases">${icons.download}${tx('Open releases')}</button>` : `
@@ -74,7 +74,7 @@ function drawUpdateUi(): void {
     rail.classList.toggle('has-update', !!available && !state.updateInstalling)
     const label = state.updateInstalling ? t('Updating…') : state.updateChecking ? t('Checking…')
       : available ? t('Update v{0}', available.latestVersion) : state.boot.platform?.updateMode === 'manual' ? t('Updates') : t('Check for updates')
-    rail.innerHTML = `<bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi><span class="rail-update-label">${esc(label)}</span>`
+    rail.innerHTML = `<bdi dir="ltr" class="rail-update-ver">v${esc(version)}${version === '1.3.2' ? ' Silvester Edition' : ''}</bdi><span class="rail-update-label">${esc(label)}</span>`
     rail.title = `ViceCry v${version} · ${label}`
     rail.setAttribute('aria-label', rail.title)
   }
@@ -267,9 +267,10 @@ async function showPreviousVersions(): Promise<void> {
     }
     status.textContent = t('Choose a version')
     picker.add(new Option(t('Choose a version'), '', true, true))
-    for (const { latestVersion, assetSize } of versions) {
+    for (const { latestVersion, assetSize, releaseName } of versions) {
       const size = assetSize ? ' · ' + formatBytes(assetSize) : ''
-      const option = new Option('v' + latestVersion + size, latestVersion)
+      const edition = releaseName && releaseName !== 'v' + latestVersion && releaseName !== latestVersion ? ' · ' + releaseName : ''
+      const option = new Option('v' + latestVersion + edition + size, latestVersion)
       option.dir = 'ltr'
       picker.add(option)
     }
@@ -288,7 +289,9 @@ async function showPreviousVersions(): Promise<void> {
         // A double-click on Roll back must not approve the replacement.
         if (!dialog.open || event.detail > 1) return
         dialog.close()
-        void installUpdate('v' + version)
+        // Prefer the exact published tag (e.g. `v1.3.1Silvester`) over `v` + version.
+        const chosen = versions.find(v => v.latestVersion === version)
+        void installUpdate(chosen?.tag || 'v' + version)
       }
     }
   } catch {

@@ -92,11 +92,12 @@ pub(crate) fn detect_install_mode() -> &'static str {
         .unwrap_or("portable")
 }
 
-/// Selects the preferred release artifact for an install mode. Forward updates
-/// on NSIS-installed setups prefer `ViceCrySetup.exe` when published, falling
-/// back cleanly to the verified portable ZIP. Rollbacks always use the ZIP.
-fn select_artifact<'a>(info: &'a UpdateInfo, rollback: bool) -> (&'static str, Option<&'a str>, Option<u64>) {
-    if !rollback && info.install_mode == "installer" && info.setup_url.is_some() {
+/// Selects the preferred release artifact for an install mode. Updates and
+/// "Other versions" installs on NSIS-installed setups prefer
+/// `ViceCrySetup.exe` when published, falling back cleanly to the verified
+/// portable ZIP. Portable installs always use the ZIP.
+fn select_artifact<'a>(info: &'a UpdateInfo, _rollback: bool) -> (&'static str, Option<&'a str>, Option<u64>) {
+    if info.install_mode == "installer" && info.setup_url.is_some() {
         (SETUP_ASSET_NAME, info.setup_url.as_deref(), info.setup_size)
     } else {
         (ASSET_NAME, info.asset_url.as_deref(), info.asset_size)
@@ -412,7 +413,7 @@ pub fn check() -> Result<UpdateInfo> {
     match check_source(Source::GitHub) {
         Ok(info) => Ok(info),
         Err(github) => check_source(Source::Mirror).map_err(|mirror| {
-            anyhow!("Could not check for updates. GitHub: {github:#}. Retry: {mirror:#}")
+            anyhow!("Could not check for updates. GitHub: {github:#}. Retry: {mirror:#} / Update-Prüfung fehlgeschlagen. Bitte Internetverbindung prüfen und später erneut versuchen.")
         }),
     }
 }
@@ -943,6 +944,25 @@ fn download_with_fallback<T>(
     }
 }
 
+/// Starts the verified NSIS installer silently. NSIS requires `/D=<dir>` to be
+/// the last argument and never quoted, even when the path contains spaces, so
+/// on Windows it is passed as a raw command-line tail.
+fn spawn_setup(setup_exe: &Path, install_dir: &Path) -> Result<()> {
+    let args = nsis_silent_args(install_dir);
+    let mut cmd = std::process::Command::new(setup_exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.arg(&args[0]).arg(&args[1]);
+        cmd.raw_arg(format!(" {}", args[2]));
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.args(&args);
+    }
+    cmd.spawn().map(|_| ()).map_err(Into::into)
+}
+
 /// Resolve the selected tag again. Only the official release hosts determine what to install.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
     let info = match version {
@@ -964,7 +984,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
 
     let client = http_client(Duration::from_secs(300))?;
     let (preferred_name, _, _) = select_artifact(&info, version.is_some());
-    if preferred_name == SETUP_ASSET_NAME && version.is_none() {
+    if preferred_name == SETUP_ASSET_NAME {
         let download_setup = |info: &UpdateInfo| -> Result<PathBuf> {
             let setup_url = info
                 .setup_url
@@ -984,8 +1004,24 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
             file.read_exact(&mut magic).context("Inspecting downloaded installer")?;
             ensure!(&magic == b"MZ", "Downloaded ViceCrySetup.exe is not a valid Windows executable");
             let dest = std::env::temp_dir().join(format!("ViceCrySetup-{}.exe", info.latest_version));
-            temp.persist(&dest).map_err(|e| anyhow!("Saving downloaded installer: {}", e.error))?;
-            Ok(dest)
+            // A previous attempt may have left the same file behind.
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            match temp.persist(&dest) {
+                Ok(_) => Ok(dest),
+                Err(e) => {
+                    // Destination still locked or on another volume: use a unique name.
+                    let alt = std::env::temp_dir().join(format!(
+                        "ViceCrySetup-{}-{}.exe",
+                        info.latest_version,
+                        std::process::id()
+                    ));
+                    e.file.persist(&alt).map(|_| alt).map_err(|e| {
+                        anyhow!("Saving downloaded installer / Installer konnte nicht gespeichert werden: {}", e.error)
+                    })
+                }
+            }
         };
         let (info, setup_exe) = download_with_fallback(info, download_setup)?;
         emit_progress(
@@ -997,12 +1033,8 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
         );
         crate::save_import::before_update(base, &info.latest_version)
             .context("Backing up saves before installing the update")?;
-        let args = nsis_silent_args(&install_dir);
-        let mut cmd = std::process::Command::new(&setup_exe);
-        for arg in &args {
-            cmd.arg(arg);
-        }
-        cmd.spawn().context("Starting ViceCrySetup.exe updater")?;
+        spawn_setup(&setup_exe, &install_dir)
+            .context("Starting ViceCrySetup.exe updater / ViceCrySetup.exe konnte nicht gestartet werden")?;
         emit_progress(
             app,
             "restarting",
@@ -1107,10 +1139,10 @@ mod tests {
             select_artifact(&info, false),
             (SETUP_ASSET_NAME, info.setup_url.as_deref(), Some(9999))
         );
-        // Rollbacks always stay on the verified portable ZIP.
+        // "Other versions" on an installed setup uses the same setup flow.
         assert_eq!(
             select_artifact(&info, true),
-            (ASSET_NAME, info.asset_url.as_deref(), Some(1234))
+            (SETUP_ASSET_NAME, info.setup_url.as_deref(), Some(9999))
         );
         // Installer mode without setup URL falls back cleanly to ZIP.
         info.setup_url = None;

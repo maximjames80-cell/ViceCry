@@ -10,49 +10,145 @@ pub(super) fn stable(tag: &str) -> Option<SemVer> {
     (tag == format!("v{}.{}.{}", version.major, version.minor, version.patch)).then_some(version)
 }
 
-/// Parse a GitHub release tag used by `maximjames80-cell/ViceCry` (`v1.3.1`,
-/// `1.3.1`, `ViceCry1.3.0`, `ViceCry-1.3.0`, `vicecry-v1.3.0`) into a stable
-/// SemVer while rejecting whitespace, path traversal, pre-release suffixes,
-/// build metadata, and leading zeros.
-pub(super) fn parse_release_tag(tag: &str) -> Option<SemVer> {
-    if tag.is_empty() || tag != tag.trim() || tag.contains(['/', '\\', '?', '#', ' ']) {
+/// Pre-release identifiers that mark a tag as a pre-release rather than an
+/// edition name. `v1.3.2-beta`, `v1.3.2-rc.1`, `v1.3.2beta2` stay pre-releases.
+const PRERELEASE_WORDS: &[&str] = &[
+    "alpha", "beta", "rc", "pre", "preview", "dev", "nightly", "canary", "snapshot",
+];
+
+fn is_prerelease_suffix(suffix: &str) -> bool {
+    let word: String = suffix
+        .trim_start_matches(['-', '_', '.', ' '])
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    PRERELEASE_WORDS.contains(&word.as_str())
+}
+
+/// Edition names may only contain plain word characters, so a tag can never
+/// smuggle a path, query or fragment into a release URL.
+fn valid_edition(suffix: &str) -> bool {
+    let name = suffix.trim_start_matches(['-', '_', '.', ' ']);
+    !name.is_empty()
+        && name.len() <= 48
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+        && name.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+fn parse_number(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let body = tag
-        .strip_prefix("ViceCry-")
-        .or_else(|| tag.strip_prefix("vicecry-"))
-        .or_else(|| tag.strip_prefix("ViceCry"))
-        .or_else(|| tag.strip_prefix("vicecry"))
-        .unwrap_or(tag);
+    if part.len() > 1 && part.starts_with('0') {
+        return None;
+    }
+    part.parse().ok()
+}
+
+/// Parse a GitHub release tag used by `maximjames80-cell/ViceCry` into a stable
+/// SemVer. Accepts `v1.3.2`, `1.3.2`, `ViceCry1.3.0`, `ViceCry-1.3.0`,
+/// `vicecry-v1.3.0`, and edition suffixes such as `v1.3.1Silvester`,
+/// `v1.3.1Christmas`, `v1.3.2-silvester` or `v1.3.2 Silvester Edition`.
+/// An edition name is not a pre-release; real pre-release markers (`-beta`,
+/// `-rc.1`, `beta2`) are still rejected, as are path traversal, queries,
+/// build metadata and leading zeros.
+pub(super) fn parse_release_tag(tag: &str) -> Option<SemVer> {
+    if tag.is_empty() || tag.len() > 96 || tag != tag.trim() {
+        return None;
+    }
+    if tag.contains(['/', '\\', '?', '#', '%', '&', '=', ':', '"', '\'', '<', '>'])
+        || tag.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let lower = tag.to_ascii_lowercase();
+    let body = if lower.starts_with("vicecry") {
+        tag["vicecry".len()..].strip_prefix('-').unwrap_or(&tag["vicecry".len()..])
+    } else {
+        tag
+    };
     let core = body
         .strip_prefix('v')
         .or_else(|| body.strip_prefix('V'))
         .unwrap_or(body);
-    if core.contains('-') || core.contains('+') {
+    if core.contains('+') {
         return None;
     }
-    let parts: Vec<&str> = core.split('.').collect();
+    // Leading `MAJOR.MINOR.PATCH`, then an optional edition suffix.
+    let bytes = core.as_bytes();
+    let mut end = 0;
+    let mut dots = 0;
+    while end < bytes.len() && (bytes[end].is_ascii_digit() || (bytes[end] == b'.' && dots < 2)) {
+        if bytes[end] == b'.' {
+            dots += 1;
+        }
+        end += 1;
+    }
+    let (numbers, suffix) = core.split_at(end);
+    let parts: Vec<&str> = numbers.split('.').collect();
     if parts.len() != 3 {
         return None;
     }
-    for p in &parts {
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+    let major = parse_number(parts[0])?;
+    let minor = parse_number(parts[1])?;
+    let patch = parse_number(parts[2])?;
+    if !suffix.is_empty() {
+        // A fourth numeric component (`1.3.2.4`) is not an edition.
+        if suffix.starts_with('.') && suffix[1..].starts_with(|c: char| c.is_ascii_digit()) {
             return None;
         }
-        if p.len() > 1 && p.starts_with('0') {
+        if is_prerelease_suffix(suffix) || !valid_edition(suffix) {
             return None;
         }
     }
     Some(SemVer {
-        major: parts[0].parse().ok()?,
-        minor: parts[1].parse().ok()?,
-        patch: parts[2].parse().ok()?,
+        major,
+        minor,
+        patch,
         pre: String::new(),
     })
 }
 
+/// Percent-decode a tag taken from a URL path (`v1.3.2%20Silvester` -> `v1.3.2 Silvester`).
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = raw.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Percent-encode a tag for use in a URL path.
+pub(super) fn encode_tag(tag: &str) -> String {
+    let mut out = String::new();
+    for b in tag.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn version_string(version: &SemVer) -> String {
+    format!("{}.{}.{}", version.major, version.minor, version.patch)
+}
+
 fn rollback_version(tag: &str) -> Result<SemVer> {
-    let version = stable(tag).context("Choose a stable release tag such as v0.6.2")?;
+    let version = parse_release_tag(tag).context("Choose a stable release tag such as v0.6.2")?;
     ensure!(
         version >= parse_semver(FIRST_PAIRED_BUILD).unwrap()
             && version < parse_semver(CURRENT_VERSION).context("Invalid launcher version")?,
@@ -72,6 +168,26 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
     Ok(text)
 }
 
+/// Turns an HTTP error from GitHub into a message that says what to do, in
+/// English and German.
+pub(super) fn http_status_error(name: &str, response: &reqwest::blocking::Response) -> anyhow::Error {
+    let status = response.status();
+    if status.as_u16() == 429 {
+        return anyhow!(
+            "{name} returned HTTP {status}: GitHub rate limit reached, please try again later. / GitHub-Ratenlimit erreicht, bitte später erneut versuchen."
+        );
+    }
+    if status.as_u16() == 403 {
+        return anyhow!(
+            "{name} returned HTTP 403: access denied or GitHub rate limit reached, please try again later. / Zugriff verweigert oder GitHub-Ratenlimit erreicht, bitte später erneut versuchen."
+        );
+    }
+    if status.as_u16() == 404 {
+        return anyhow!("{name} returned HTTP 404: release not found. / Release nicht gefunden.");
+    }
+    anyhow!("{name} returned HTTP {status}")
+}
+
 fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
     let mut request = client.get(format!("{}{suffix}", source.api()));
@@ -81,12 +197,10 @@ fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let name = source.name();
     let response = request
         .send()
-        .with_context(|| format!("Checking {name} for releases"))?;
-    ensure!(
-        response.status().is_success(),
-        "{name} returned HTTP {}",
-        response.status()
-    );
+        .with_context(|| format!("Checking {name} for releases / {name} auf Releases prüfen fehlgeschlagen"))?;
+    if !response.status().is_success() {
+        return Err(http_status_error(name, &response));
+    }
     serde_json::from_str(&response_text(response, 8 * 1024 * 1024)?)
         .with_context(|| format!("Parsing {name} release metadata"))
 }
@@ -103,8 +217,11 @@ fn find_asset<'a>(release: &'a GitHubRelease, page: &str, tag: &str, name: &str)
         matches.next().is_none() && file.name == name,
         "Ambiguous release asset {name}"
     );
+    let encoded = encode_tag(tag);
+    let url = percent_decode(&file.browser_download_url).unwrap_or_else(|| file.browser_download_url.clone());
     ensure!(
-        file.browser_download_url == format!("{page}/download/{tag}/{name}"),
+        url == format!("{page}/download/{tag}/{name}")
+            || file.browser_download_url == format!("{page}/download/{encoded}/{name}"),
         "Unexpected {name} URL for {tag}"
     );
     Ok(Some(file))
@@ -112,25 +229,31 @@ fn find_asset<'a>(release: &'a GitHubRelease, page: &str, tag: &str, name: &str)
 
 fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Result<UpdateInfo> {
     let tag = release.tag_name.as_str();
-    let version = if requested.is_some() {
-        stable(tag).context("Expected a canonical stable release tag")?
-    } else {
-        parse_release_tag(tag).context("Expected a stable release tag")?
-    };
+    let version = parse_release_tag(tag).with_context(|| {
+        format!("Expected a stable release tag, got {tag:?} / Erwartet wurde ein stabiles Release-Tag, erhalten: {tag:?}")
+    })?;
     ensure!(
         !release.draft && !release.prerelease,
         "Expected a stable release"
     );
     if let Some(expected) = requested {
+        // The UI may ask for `v1.3.1` while the published tag of that version
+        // carries an edition name (`v1.3.1Silvester`).
+        let same_version = parse_release_tag(expected) == Some(version.clone());
         ensure!(
-            tag == expected,
+            tag == expected || same_version,
             "Requested {expected}, but {} returned {tag}",
             source.name()
         );
     }
     let page = source.page();
+    let encoded = encode_tag(tag);
     let release_url = format!("{page}/tag/{tag}");
-    ensure!(release.html_url == release_url, "Unexpected release page");
+    let html = percent_decode(&release.html_url).unwrap_or_else(|| release.html_url.clone());
+    ensure!(
+        html == release_url || release.html_url == format!("{page}/tag/{encoded}"),
+        "Unexpected release page"
+    );
     let zip = find_asset(&release, &page, tag, ASSET_NAME)?
         .with_context(|| format!("{tag} is missing {ASSET_NAME}"))?;
     let sums = find_asset(&release, &page, tag, CHECKSUMS_NAME)?
@@ -177,14 +300,22 @@ pub(super) fn tag_from_release_url(url: &Url, page: &str) -> Option<String> {
     let prefix = format!("{page}/tag/");
     let rest = url.as_str().strip_prefix(&prefix)?;
     let tag = rest.split(['?', '#']).next()?;
-    parse_release_tag(tag)?;
-    Some(tag.to_owned())
+    let tag = percent_decode(tag)?;
+    parse_release_tag(&tag)?;
+    Some(tag)
 }
 
 /// Parse downloadable asset names from GitHub's `/releases/expanded_assets/<tag>`
 /// HTML fragment without consuming GitHub REST API quota.
 pub(super) fn parse_expanded_assets(html: &str, page: &str, tag: &str) -> Vec<String> {
-    let marker = format!("/releases/download/{tag}/");
+    let mut found = parse_expanded_assets_with(html, page, &format!("/releases/download/{tag}/"));
+    if found.is_empty() && encode_tag(tag) != tag {
+        found = parse_expanded_assets_with(html, page, &format!("/releases/download/{}/", encode_tag(tag)));
+    }
+    found
+}
+
+fn parse_expanded_assets_with(html: &str, page: &str, marker: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut search = html;
     while let Some(pos) = search.find(&marker) {
@@ -194,8 +325,9 @@ pub(super) fn parse_expanded_assets(html: &str, page: &str, tag: &str) -> Vec<St
             .unwrap_or(after.len());
         let name = &after[..end];
         if !name.is_empty() && !name.contains('/') && !found.iter().any(|n| n == name) {
-            let full = format!("{page}/download/{tag}/{name}");
-            if allowed_update_url(&full) {
+            let full = format!("{page}/download/tag/{name}");
+            if name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                && allowed_update_url(&full) {
                 found.push(name.to_owned());
             }
         }
@@ -251,15 +383,19 @@ pub(super) fn release_web(requested_tag: Option<&str>) -> Result<UpdateInfo> {
     let client = http_client(Duration::from_secs(20))?;
     let (tag, release_url, notes) = if let Some(expected) = requested_tag {
         ensure!(parse_release_tag(expected).is_some(), "Invalid release tag");
-        let url = format!("{page}/tag/{expected}");
+        let url = format!("{page}/tag/{}", encode_tag(expected));
         let resp = client.get(&url).send().with_context(|| format!("Fetching {url}"))?;
-        ensure!(resp.status().is_success(), "GitHub release page returned HTTP {}", resp.status());
+        if !resp.status().is_success() {
+            return Err(http_status_error("GitHub Web", &resp));
+        }
         let html = response_text(resp, 2 * 1024 * 1024).unwrap_or_default();
         (expected.to_owned(), url, extract_release_notes(&html))
     } else {
         let latest_url = format!("{page}/latest");
         let resp = client.get(&latest_url).send().with_context(|| "Fetching latest GitHub release page")?;
-        ensure!(resp.status().is_success(), "GitHub releases/latest returned HTTP {}", resp.status());
+        if !resp.status().is_success() {
+            return Err(http_status_error("GitHub Web", &resp));
+        }
         let final_url = resp.url().clone();
         let tag = tag_from_release_url(&final_url, &page)
             .with_context(|| format!("Could not determine latest release tag from {final_url}"))?;
@@ -268,17 +404,19 @@ pub(super) fn release_web(requested_tag: Option<&str>) -> Result<UpdateInfo> {
         (tag.clone(), format!("{page}/tag/{tag}"), notes)
     };
     let version = parse_release_tag(&tag).context("Unexpected release tag format")?;
-    let expanded_url = format!("{page}/expanded_assets/{tag}");
+    let expanded_url = format!("{page}/expanded_assets/{}", encode_tag(&tag));
     let exp_resp = client.get(&expanded_url).send().with_context(|| format!("Fetching assets for {tag}"))?;
-    ensure!(exp_resp.status().is_success(), "GitHub assets page returned HTTP {}", exp_resp.status());
+    if !exp_resp.status().is_success() {
+        return Err(http_status_error("GitHub Web", &exp_resp));
+    }
     let exp_html = response_text(exp_resp, 512 * 1024)?;
     let assets = parse_expanded_assets(&exp_html, &page, &tag);
     let has = |name: &str| assets.iter().any(|a| a.eq_ignore_ascii_case(name));
     ensure!(has(ASSET_NAME), "{tag} is missing {ASSET_NAME}");
     ensure!(has(CHECKSUMS_NAME), "{tag} is missing {CHECKSUMS_NAME}");
-    let asset_url = format!("{page}/download/{tag}/{ASSET_NAME}");
-    let checksums_url = format!("{page}/download/{tag}/{CHECKSUMS_NAME}");
-    let setup_url = has(SETUP_ASSET_NAME).then(|| format!("{page}/download/{tag}/{SETUP_ASSET_NAME}"));
+    let asset_url = format!("{page}/download/{}/{ASSET_NAME}", encode_tag(&tag));
+    let checksums_url = format!("{page}/download/{}/{CHECKSUMS_NAME}", encode_tag(&tag));
+    let setup_url = has(SETUP_ASSET_NAME).then(|| format!("{page}/download/{}/{SETUP_ASSET_NAME}", encode_tag(&tag)));
     let latest_version = format!("{}.{}.{}", version.major, version.minor, version.patch);
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_owned(),
@@ -298,25 +436,52 @@ pub(super) fn release_web(requested_tag: Option<&str>) -> Result<UpdateInfo> {
     })
 }
 
-pub(super) fn release(source: Source, tag: Option<&str>) -> Result<UpdateInfo> {
+/// Look up one published tag. When the caller names only a version
+/// (`v1.3.1`) and no release carries exactly that tag, fall back to the
+/// release of the same version whose tag has an edition suffix.
+fn release_exact(source: Source, tag: &str) -> Result<UpdateInfo> {
     if source == Source::Mirror {
-        return release_web(tag);
+        return release_web(Some(tag));
     }
-    let suffix = match tag {
-        Some(tag) => {
-            ensure!(stable(tag).is_some(), "Invalid release tag");
-            format!("/tags/{tag}")
+    info(source, fetch(source, &format!("/tags/{}", encode_tag(tag)))?, Some(tag))
+}
+
+fn release_by_version(source: Source, version: &SemVer) -> Result<UpdateInfo> {
+    let releases = list_all(source)?;
+    releases
+        .into_iter()
+        .find(|info| parse_release_tag(&info.tag).as_ref() == Some(version))
+        .with_context(|| format!("No release for version {}", version_string(version)))
+}
+
+pub(super) fn release(source: Source, tag: Option<&str>) -> Result<UpdateInfo> {
+    let Some(tag) = tag else {
+        if source == Source::Mirror {
+            return release_web(None);
         }
-        None => "/latest".to_owned(),
+        return info(source, fetch(source, "/latest")?, None);
     };
-    info(source, fetch(source, &suffix)?, tag)
+    let wanted = parse_release_tag(tag).context("Invalid release tag / Ungültiges Release-Tag")?;
+    match release_exact(source, tag) {
+        Ok(found) => Ok(found),
+        Err(exact) => {
+            // Only a plain version request may resolve to an edition tag.
+            let plain = tag == format!("v{}", version_string(&wanted)) || tag == version_string(&wanted);
+            if !plain {
+                return Err(exact);
+            }
+            release_by_version(source, &wanted).map_err(|by_version| {
+                anyhow!("{exact:#}; {by_version:#}")
+            })
+        }
+    }
 }
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
     rollback_version(tag)?;
     release(Source::GitHub, Some(tag)).or_else(|github| {
         release(Source::Mirror, Some(tag)).map_err(|mirror| {
-            anyhow!("Could not verify {tag}. GitHub: {github:#}. Mirror: {mirror:#}")
+            anyhow!("Could not verify {tag}. GitHub: {github:#}. Retry: {mirror:#} / Version {tag} konnte nicht geprüft werden.")
         })
     })
 }
@@ -333,16 +498,94 @@ fn eligible(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
     versions.into_values().rev().collect()
 }
 
+/// Every published, parseable release (including the current and newer ones),
+/// newest first, one entry per version.
+fn all_versions(source: Source, releases: Vec<GitHubRelease>) -> Vec<UpdateInfo> {
+    let mut versions = std::collections::BTreeMap::new();
+    for release in releases {
+        if let Some(version) = parse_release_tag(&release.tag_name)
+            && let Ok(info) = info(source, release, None)
+        {
+            versions.entry(version).or_insert(info);
+        }
+    }
+    versions.into_values().rev().collect()
+}
+
 fn list(source: Source) -> Result<Vec<UpdateInfo>> {
-    let suffix = "?per_page=100";
-    let fetch_source = if source == Source::Mirror { Source::GitHub } else { source };
-    Ok(eligible(fetch_source, fetch(fetch_source, suffix)?))
+    if source == Source::Mirror {
+        let all = list_web()?;
+        let current = parse_semver(CURRENT_VERSION).context("Invalid launcher version")?;
+        let first = parse_semver(FIRST_PAIRED_BUILD).unwrap();
+        let mut versions = std::collections::BTreeMap::new();
+        for info in all {
+            if let Some(version) = parse_release_tag(&info.tag)
+                && version >= first
+                && version < current
+            {
+                versions.entry(version).or_insert(info);
+            }
+        }
+        return Ok(versions.into_values().rev().collect());
+    }
+    Ok(eligible(source, fetch(source, "?per_page=100")?))
+}
+
+fn list_all(source: Source) -> Result<Vec<UpdateInfo>> {
+    if source == Source::Mirror {
+        return list_web();
+    }
+    Ok(all_versions(source, fetch(source, "?per_page=100")?))
+}
+
+/// Release tags listed on the public releases page, newest first.
+fn tags_from_releases_page(html: &str, page: &str) -> Vec<String> {
+    let path = page.strip_prefix("https://github.com").unwrap_or(page);
+    let mut found: Vec<String> = Vec::new();
+    for marker in [format!("{path}/tag/"), format!("{page}/tag/")] {
+        let mut search = html;
+        while let Some(pos) = search.find(&marker) {
+            let after = &search[pos + marker.len()..];
+            let end = after
+                .find(|c: char| matches!(c, '"' | '\'' | '?' | '#' | '<' | '>' | '\\'))
+                .unwrap_or(after.len());
+            if let Some(tag) = percent_decode(&after[..end])
+                && parse_release_tag(&tag).is_some()
+                && !found.contains(&tag)
+            {
+                found.push(tag);
+            }
+            search = &after[end..];
+        }
+    }
+    found
+}
+
+/// Zero-API listing through the public releases page, used when the REST API
+/// is rate-limited or unreachable.
+fn list_web() -> Result<Vec<UpdateInfo>> {
+    let page = Source::GitHub.page();
+    let client = http_client(Duration::from_secs(20))?;
+    let url = format!("{page}");
+    let resp = client.get(&url).send().with_context(|| format!("Fetching {url}"))?;
+    if !resp.status().is_success() {
+        return Err(http_status_error("GitHub Web", &resp));
+    }
+    let html = response_text(resp, 4 * 1024 * 1024)?;
+    let mut out = Vec::new();
+    for tag in tags_from_releases_page(&html, &page).into_iter().take(30) {
+        if let Ok(info) = release_web(Some(&tag)) {
+            out.push(info);
+        }
+    }
+    ensure!(!out.is_empty(), "No releases found on {url} / Keine Releases auf {url} gefunden");
+    Ok(out)
 }
 
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
     list(Source::GitHub).or_else(|github| {
         list(Source::Mirror).map_err(|mirror| {
-            anyhow!("Could not list releases. GitHub: {github:#}. Mirror: {mirror:#}")
+            anyhow!("Could not list releases. GitHub: {github:#}. Retry: {mirror:#} / Versionsliste konnte nicht geladen werden.")
         })
     })
 }
@@ -430,11 +673,12 @@ mod tests {
 
     #[test]
     fn accepts_only_canonical_paired_older_versions() {
+        // `0.5.0` (no `v`) is accepted since tags are parsed tolerantly.
+        assert!(rollback_version("0.5.0").is_ok());
+        assert!(rollback_version("V0.5.0").is_ok());
         for tag in [
-            "0.5.0",
             "v0.5",
             "v00.5.0",
-            "V0.5.0",
             "v0.5.0 ",
             "v0.5.0/../",
             "v0.5.0+local",
@@ -467,6 +711,104 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["0.5.0", "0.4.15"]
         );
+    }
+
+    #[test]
+    fn release_tag_parser_accepts_edition_suffixes_but_not_prereleases() {
+        for raw in [
+            "v1.3.2",
+            "1.3.2",
+            "v1.3.2-silvester",
+            "v1.3.1Silvester",
+            "v1.3.2 Silvester Edition",
+            "v1.3.1Christmas",
+            "v1.3.2_Silvester",
+            "V1.3.2-Silvester",
+            "ViceCry1.3.0",
+        ] {
+            let parsed = parse_release_tag(raw).unwrap_or_else(|| panic!("expected valid tag: {raw}"));
+            assert!(parsed.pre.is_empty(), "{raw} must be stable");
+        }
+        let silvester = parse_release_tag("v1.3.1Silvester").unwrap();
+        assert_eq!((silvester.major, silvester.minor, silvester.patch), (1, 3, 1));
+        for bad in [
+            "v1.3.2-beta",
+            "v1.3.2-beta.1",
+            "v1.3.2-rc.1",
+            "v1.3.2beta2",
+            "v1.3.2-alpha",
+            "v1.3.2-preview",
+            "v1.3.2.1",
+            "v1.3.2/../x",
+            "v1.3.2?x",
+            "v1.3.2-",
+            "v1.3.2%20Silvester",
+        ] {
+            assert!(parse_release_tag(bad).is_none(), "expected rejected tag: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn edition_tags_compare_by_their_leading_version() {
+        let v = |tag: &str| {
+            let p = parse_release_tag(tag).unwrap();
+            format!("{}.{}.{}", p.major, p.minor, p.patch)
+        };
+        assert!(is_newer("1.3.1", &v("v1.3.2")));
+        assert!(is_newer("1.3.1", &v("v1.3.2 Silvester Edition")));
+        assert!(is_newer("1.3.1", &v("v1.3.2-silvester")));
+        assert!(!is_newer("1.3.1", &v("v1.3.1Silvester")));
+        assert!(!is_newer("1.3.2", &v("v1.3.1Silvester")));
+        assert!(!is_newer("1.3.2", &v("v1.3.2")));
+        assert!(is_newer("1.3.2", "1.3.10"));
+        assert!(is_newer("1.9.9", "1.10.0"));
+        assert!(parse_release_tag("v1.3.2") > parse_release_tag("v1.3.1Silvester"));
+        assert_eq!(parse_release_tag("v1.3.1Silvester"), parse_release_tag("v1.3.1Christmas"));
+    }
+
+    #[test]
+    fn silvester_release_metadata_is_accepted_with_its_assets() {
+        let mut release = fixture(Source::GitHub, "v1.3.1Silvester");
+        release.name = Some("v1.3.1 Silvester".into());
+        release.assets.push(GitHubAsset {
+            name: SETUP_ASSET_NAME.into(),
+            size: 4242,
+            browser_download_url: format!("{}/download/v1.3.1Silvester/{SETUP_ASSET_NAME}", Source::GitHub.page()),
+        });
+        let parsed = info(Source::GitHub, release, None).unwrap();
+        assert_eq!(parsed.tag, "v1.3.1Silvester");
+        assert_eq!(parsed.latest_version, "1.3.1");
+        assert!(parsed.setup_url.as_deref().unwrap().ends_with("/v1.3.1Silvester/ViceCrySetup.exe"));
+        assert!(parsed.checksums_url.as_deref().unwrap().ends_with("/SHA256SUMS.txt"));
+        let page = Source::GitHub.page();
+        let latest = Url::parse(&format!("{page}/tag/v1.3.1Silvester")).unwrap();
+        assert_eq!(tag_from_release_url(&latest, &page).as_deref(), Some("v1.3.1Silvester"));
+        let spaced = Url::parse(&format!("{page}/tag/v1.3.2%20Silvester%20Edition")).unwrap();
+        assert_eq!(tag_from_release_url(&spaced, &page).as_deref(), Some("v1.3.2 Silvester Edition"));
+    }
+
+    #[test]
+    fn releases_page_tags_are_listed_newest_first() {
+        let page = Source::GitHub.page();
+        let html = r#"<a href="/maximjames80-cell/ViceCry/releases/tag/v1.3.1Silvester">x</a>
+          <a href="/maximjames80-cell/ViceCry/releases/tag/v1.3.1Christmas">y</a>
+          <a href="/maximjames80-cell/ViceCry/releases/tag/v1.3.1">z</a>
+          <a href="/maximjames80-cell/ViceCry/releases/tag/ViceCry1.3.0">w</a>
+          <a href="/maximjames80-cell/ViceCry/releases/tag/v1.3.1Silvester">dup</a>"#;
+        assert_eq!(
+            tags_from_releases_page(html, &page),
+            ["v1.3.1Silvester", "v1.3.1Christmas", "v1.3.1", "ViceCry1.3.0"]
+        );
+    }
+
+    #[test]
+    fn edition_tags_are_valid_rollback_choices_when_older() {
+        // Only meaningful once the launcher itself is newer than 1.3.1.
+        if parse_semver(CURRENT_VERSION).unwrap() > parse_release_tag("v1.3.1").unwrap() {
+            assert!(rollback_version("v1.3.1Silvester").is_ok());
+            assert!(rollback_version("v1.3.1Christmas").is_ok());
+        }
+        assert!(rollback_version("v1.3.2-beta").is_err());
     }
 
     #[test]
